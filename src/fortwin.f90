@@ -19,7 +19,7 @@ module fortwin
     private
     public :: window_t, win_event_t, win_open, win_close, win_next_event, win_wait, &
         win_wake, win_set_title, win_set_size, win_set_visible, win_set_background, &
-        win_maximize, &
+        win_maximize, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
         win_pop_open_file
@@ -27,6 +27,8 @@ module fortwin
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH
     public :: WIN_MOD_SHIFT, WIN_MOD_CTRL, WIN_MOD_ALT, WIN_MOD_META
+    public :: WIN_CURSOR_DEFAULT, WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, &
+        WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
 
     integer, parameter :: WIN_EV_NONE = 0, WIN_EV_CLOSE = 1, WIN_EV_RESIZE = 2, &
         WIN_EV_EXPOSE = 3, WIN_EV_MOTION = 4, WIN_EV_BUTTON_DOWN = 5, WIN_EV_BUTTON_UP = 6, &
@@ -34,6 +36,9 @@ module fortwin
         WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14, &
         WIN_EV_PINCH = 15
     integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
+    integer, parameter :: WIN_CURSOR_DEFAULT = 0, WIN_CURSOR_TEXT = 1, WIN_CURSOR_POINTER = 2, &
+        WIN_CURSOR_CROSSHAIR = 3, WIN_CURSOR_MOVE = 4, WIN_CURSOR_RESIZE_EW = 5, &
+        WIN_CURSOR_RESIZE_NS = 6
 
     type :: win_event_t
         integer :: kind = WIN_EV_NONE
@@ -43,7 +48,8 @@ module fortwin
         real :: pinch = 1.0 ! multiplicative scale factor of WIN_EV_PINCH
         integer :: key = WIN_KEY_NONE ! a named key (WIN_KEY_*) or WIN_KEY_NONE
         integer :: codepoint = 0 ! the key's unshifted character, for shortcuts
-        integer :: mods = 0 ! WIN_MOD_* held
+        integer :: mods = 0, cursor = WIN_CURSOR_DEFAULT
+        integer(c_int32_t) :: cursor_font = 0, cursors(0:6) = 0 ! WIN_MOD_* held
         logical :: repeat = .false.
         character(len=:), allocatable :: text ! UTF-8 of WIN_EV_TEXT
     end type win_event_t
@@ -64,7 +70,8 @@ module fortwin
         ! frame over any larger area, such as a maximized window's.
         integer(c_int32_t) :: back_pixel = -1
         logical :: frame_background = .false., maximize_on_map = .false.
-        integer :: mods = 0
+        integer :: mods = 0, cursor = WIN_CURSOR_DEFAULT
+        integer(c_int32_t) :: cursor_font = 0, cursors(0:6) = 0
         ! atoms
         integer(c_int32_t) :: a_protocols = 0, a_delete = 0, a_clipboard = 0, a_primary = 1, &
             a_targets = 0, a_utf8 = 0, a_text = 0, a_incr = 0, a_property = 0, a_net_name = 0, &
@@ -222,7 +229,17 @@ contains
     subroutine win_close(win)
         type(window_t), intent(inout) :: win
         type(xcb_cookie_t) :: ck
+        integer :: k
         if (.not. c_associated(win%conn)) return
+        do k = 0, 6
+            if (win%cursors(k) /= 0 .and. associated(xcb_free_cursor)) &
+                ck = xcb_free_cursor(win%conn, win%cursors(k))
+            win%cursors(k) = 0
+        end do
+        if (win%cursor_font /= 0 .and. associated(xcb_close_font)) &
+            ck = xcb_close_font(win%conn, win%cursor_font)
+        win%cursor_font = 0
+        win%cursor = WIN_CURSOR_DEFAULT
         if (win%id /= 0) ck = xcb_destroy_window(win%conn, win%id)
         if (xcb_flush(win%conn) > 0) continue
         call xkb_close(win%xkb)
@@ -303,6 +320,49 @@ contains
         win%visible = visible
         if (xcb_flush(win%conn) > 0) continue
     end subroutine win_set_visible
+
+    subroutine win_set_cursor(win, kind)
+        !! Pointer shape for the window (WIN_CURSOR_*).
+        type(window_t), intent(inout) :: win
+        integer, intent(in) :: kind
+        integer :: k
+        integer(c_int16_t) :: glyph
+        integer(c_int32_t) :: values(1)
+        type(xcb_cookie_t) :: ck
+        if (.not. c_associated(win%conn) .or. win%id == 0) return
+        k = kind
+        if (k < WIN_CURSOR_DEFAULT .or. k > WIN_CURSOR_RESIZE_NS) k = WIN_CURSOR_DEFAULT
+        if (k == win%cursor) return
+        win%cursor = k
+        if (k == WIN_CURSOR_DEFAULT) then
+            values(1) = 0_c_int32_t
+        else
+            if (win%cursors(k) == 0) then
+                if (.not. associated(xcb_open_font) .or. .not. associated(xcb_create_glyph_cursor)) return
+                if (win%cursor_font == 0) then
+                    win%cursor_font = xcb_generate_id(win%conn)
+                    ck = xcb_open_font(win%conn, win%cursor_font, 6_c_int16_t, "cursor")
+                end if
+                select case (k)
+                case (WIN_CURSOR_TEXT); glyph = 152_c_int16_t
+                case (WIN_CURSOR_POINTER); glyph = 60_c_int16_t
+                case (WIN_CURSOR_CROSSHAIR); glyph = 34_c_int16_t
+                case (WIN_CURSOR_MOVE); glyph = 52_c_int16_t
+                case (WIN_CURSOR_RESIZE_EW); glyph = 108_c_int16_t
+                case (WIN_CURSOR_RESIZE_NS); glyph = 116_c_int16_t
+                case default; glyph = 68_c_int16_t
+                end select
+                win%cursors(k) = xcb_generate_id(win%conn)
+                ck = xcb_create_glyph_cursor(win%conn, win%cursors(k), win%cursor_font, &
+                    win%cursor_font, glyph, int(glyph + 1_c_int16_t, c_int16_t), &
+                    0_c_int16_t, 0_c_int16_t, 0_c_int16_t, -1_c_int16_t, -1_c_int16_t, -1_c_int16_t)
+            end if
+            values(1) = win%cursors(k)
+        end if
+        ! XCB_CW_CURSOR
+        ck = xcb_change_window_attributes(win%conn, win%id, 16384_c_int32_t, values)
+        if (xcb_flush(win%conn) > 0) continue
+    end subroutine win_set_cursor
 
     subroutine win_maximize(win)
         !! EWMH maximisation: a property before the window is shown, a request to

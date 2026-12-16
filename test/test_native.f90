@@ -23,6 +23,9 @@ program test_native
     if (win_clipboard_get(w) /= "Photo äöü - 測試") error stop "Unicode clipboard"
     call win_clipboard_set(w, previous)
     call win_set_title(w, "Fortwin native resized")
+    call win_set_cursor(w, WIN_CURSOR_TEXT)
+    call win_set_cursor(w, WIN_CURSOR_POINTER)
+    call win_set_cursor(w, WIN_CURSOR_DEFAULT)
     call win_set_size(w, 400, 300)
     do n = 1, 100
         ready = win_next_event(w, e)

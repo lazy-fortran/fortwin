@@ -173,6 +173,30 @@ module fortwin_xcb
             type(c_ptr), value :: c, err
             type(xcb_cookie_t), value :: cookie
         end function
+        type(xcb_cookie_t) function fn_xcb_open_font(c, fid, name_len, name) bind(C)
+            import :: c_ptr, c_int16_t, c_int32_t, c_char, xcb_cookie_t
+            type(c_ptr), value :: c
+            integer(c_int32_t), value :: fid
+            integer(c_int16_t), value :: name_len
+            character(kind=c_char), intent(in) :: name(*)
+        end function
+        type(xcb_cookie_t) function fn_xcb_close_font(c, font) bind(C)
+            import :: c_ptr, c_int32_t, xcb_cookie_t
+            type(c_ptr), value :: c
+            integer(c_int32_t), value :: font
+        end function
+        type(xcb_cookie_t) function fn_xcb_create_glyph_cursor(c, cid, src_font, mask_font, &
+                src_char, mask_char, fr, fg, fb, br, bg, bb) bind(C)
+            import :: c_ptr, c_int16_t, c_int32_t, xcb_cookie_t
+            type(c_ptr), value :: c
+            integer(c_int32_t), value :: cid, src_font, mask_font
+            integer(c_int16_t), value :: src_char, mask_char, fr, fg, fb, br, bg, bb
+        end function
+        type(xcb_cookie_t) function fn_xcb_free_cursor(c, cursor) bind(C)
+            import :: c_ptr, c_int32_t, xcb_cookie_t
+            type(c_ptr), value :: c
+            integer(c_int32_t), value :: cursor
+        end function
     end interface
 
     procedure(fn_xcb_connect), pointer :: xcb_connect => null()
@@ -205,6 +229,10 @@ module fortwin_xcb
     procedure(fn_xcb_get_keyboard_mapping_reply), pointer :: xcb_get_keyboard_mapping_reply => null()
     procedure(fn_xcb_get_modifier_mapping), pointer :: xcb_get_modifier_mapping => null()
     procedure(fn_xcb_get_modifier_mapping_reply), pointer :: xcb_get_modifier_mapping_reply => null()
+    procedure(fn_xcb_open_font), pointer :: xcb_open_font => null()
+    procedure(fn_xcb_close_font), pointer :: xcb_close_font => null()
+    procedure(fn_xcb_create_glyph_cursor), pointer :: xcb_create_glyph_cursor => null()
+    procedure(fn_xcb_free_cursor), pointer :: xcb_free_cursor => null()
 
     interface
         subroutine c_free(p) bind(C, name="free")
@@ -288,6 +316,10 @@ contains
         call c_f_procpointer(dlsym(lib, "xcb_get_keyboard_mapping_reply" // c_null_char), xcb_get_keyboard_mapping_reply)
         call c_f_procpointer(dlsym(lib, "xcb_get_modifier_mapping" // c_null_char), xcb_get_modifier_mapping)
         call c_f_procpointer(dlsym(lib, "xcb_get_modifier_mapping_reply" // c_null_char), xcb_get_modifier_mapping_reply)
+        call c_f_procpointer(dlsym(lib, "xcb_open_font" // c_null_char), xcb_open_font)
+        call c_f_procpointer(dlsym(lib, "xcb_close_font" // c_null_char), xcb_close_font)
+        call c_f_procpointer(dlsym(lib, "xcb_create_glyph_cursor" // c_null_char), xcb_create_glyph_cursor)
+        call c_f_procpointer(dlsym(lib, "xcb_free_cursor" // c_null_char), xcb_free_cursor)
     end function xcb_load
 
 end module fortwin_xcb
