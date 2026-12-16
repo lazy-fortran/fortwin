@@ -6,7 +6,7 @@
 #include <math.h>
 typedef struct {
     int kind, button, key, codepoint, mods, repeated;
-    float x, y, wheel_x, wheel_y;
+    float x, y, wheel_x, wheel_y, pinch;
     char text[64];
 } fw_event_t;
 #endif
@@ -195,10 +195,28 @@ static void *message;
 #define M1(o,s,a) ((id(*)(id,sel_t,id))message)(o,S(s),a)
 #define V0(o,s) ((void(*)(id,sel_t))message)(o,S(s))
 #define V1(o,s,a) ((void(*)(id,sel_t,id))message)(o,S(s),a)
+#define B0(o,s) ((signed char(*)(id,sel_t))message)(o,S(s))
 #define B1(o,s,a) ((void(*)(id,sel_t,signed char))message)(o,S(s),a)
 #define L0(o,s) ((unsigned long(*)(id,sel_t))message)(o,S(s))
 #define D0(o,s) ((double(*)(id,sel_t))message)(o,S(s))
-static id app, mode, delegate_class;
+static id app, mode, delegate_class, app_delegate_class, app_delegate;
+static char *open_files[64];
+static int open_head, open_tail;
+static void push_open_file(const char *path) {
+    if(!path || !*path)return;
+    int next=(open_tail+1)%64;if(next==open_head)return;
+    char *copy=strdup(path);if(!copy)return;
+    open_files[open_tail]=copy;open_tail=next;
+}
+int fw_pop_open_file(char *out,int capacity) {
+    if(open_head==open_tail)return 0;
+    char *s=open_files[open_head];open_files[open_head]=NULL;open_head=(open_head+1)%64;
+    size_t n=strlen(s);
+    if(capacity>(int)n)memcpy(out,s,n+1);
+    else if(capacity>0){memcpy(out,s,(size_t)capacity-1);out[capacity-1]=0;}
+    free(s);
+    return (int)n;
+}
 typedef struct fw_window {
     id window, view, delegate;
     fw_event_t events[2048]; int head,tail;
@@ -208,6 +226,7 @@ static fw_window *windows;
 void *fw_handle(void *p) {return p ? ((fw_window*)p)->window : NULL;}
 static id held_event;
 static id string(const char *s) {return M1(get_class("NSString"),"stringWithUTF8String:",(id)s);}
+void fw_wake(void);
 static rect_t bounds(id o, const char *sel) {
 #ifdef __x86_64__
     rect_t r; void *fn=dlsym(RTLD_DEFAULT,"objc_msgSend_stret");
@@ -217,6 +236,19 @@ static rect_t bounds(id o, const char *sel) {
 #endif
 }
 static void push(fw_window *w,fw_event_t e) {
+    if(w->head!=w->tail) {
+        int prev=(w->tail+2047)%2048;
+        fw_event_t *p=&w->events[prev];
+        if(e.kind==7 && p->kind==7 && p->mods==e.mods) {
+            p->wheel_x+=e.wheel_x;p->wheel_y+=e.wheel_y;p->x=e.x;p->y=e.y;return;
+        }
+        if(e.kind==4 && p->kind==4 && p->mods==e.mods) {
+            p->x=e.x;p->y=e.y;return;
+        }
+        if(e.kind==15 && p->kind==15 && p->mods==e.mods) {
+            p->pinch*=e.pinch;p->x=e.x;p->y=e.y;return;
+        }
+    }
     int next=(w->tail+1)%2048;if(next==w->head)return;
     w->events[w->tail]=e;w->tail=next;
 }
@@ -232,6 +264,75 @@ static void resized(id self,sel_t sel,id notification) {
     (void)self;(void)sel;fw_window *w=find_window(M0(notification,"object"));
     if(w){fw_event_t e={0};e.kind=2;push(w,e);}
 }
+static unsigned long app_should_terminate(id self,sel_t sel,id sender) {
+    (void)self;(void)sel;(void)sender;
+    if(!windows)return 1;
+    for(fw_window *w=windows;w;w=w->next){fw_event_t e={0};e.kind=1;push(w,e);}
+    fw_wake();
+    return 0; /* NSTerminateCancel: let the application close windows cleanly */
+}
+static signed char app_open_file(id self,sel_t sel,id sender,id filename) {
+    (void)self;(void)sel;(void)sender;
+    const char *s=filename?(const char*)M0(filename,"UTF8String"):NULL;
+    if(s){push_open_file(s);fw_wake();return 1;}
+    return 0;
+}
+static void app_open_files(id self,sel_t sel,id sender,id filenames) {
+    (void)self;(void)sel;
+    unsigned long n=filenames?L0(filenames,"count"):0;
+    for(unsigned long i=0;i<n;++i){
+        id item=((id(*)(id,sel_t,unsigned long))message)(filenames,S("objectAtIndex:"),i);
+        const char *s=item?(const char*)M0(item,"UTF8String"):NULL;
+        if(s)push_open_file(s);
+    }
+    ((void(*)(id,sel_t,unsigned long))message)(sender,S("replyToOpenOrPrint:"),0);
+    fw_wake();
+}
+static signed char app_terminate_after_last_closed(id self,sel_t sel,id sender) {
+    (void)self;(void)sel;(void)sender;
+    return 0;
+}
+static id menu_item(id title,const char *action,const char *key,unsigned long mask,id target) {
+    id item=((id(*)(id,sel_t,id,sel_t,id))message)(M0(get_class("NSMenuItem"),"alloc"),
+        S("initWithTitle:action:keyEquivalent:"),title,action?S(action):NULL,string(key?key:""));
+    if(target)V1(item,"setTarget:",target);
+    if(mask)((void(*)(id,sel_t,unsigned long))message)(item,S("setKeyEquivalentModifierMask:"),mask);
+    return item;
+}
+static void setup_macos_menu(void) {
+    id pinfo=M0(get_class("NSProcessInfo"),"processInfo");
+    id name=pinfo?M0(pinfo,"processName"):string("App");
+    id bar=M0(get_class("NSMenu"),"new");
+    /* App menu */
+    id app_item=M0(get_class("NSMenuItem"),"new");
+    id app_menu=M1(M0(get_class("NSMenu"),"alloc"),"initWithTitle:",name);
+    id hide_title=M1(string("Hide "),"stringByAppendingString:",name);
+    id quit_title=M1(string("Quit "),"stringByAppendingString:",name);
+    V1(app_menu,"addItem:",menu_item(hide_title,"hide:","h",0,app));
+    V1(app_menu,"addItem:",menu_item(string("Hide Others"),"hideOtherApplications:","h",(1ul<<20)|(1ul<<19),app));
+    V1(app_menu,"addItem:",menu_item(string("Show All"),"unhideAllApplications:","",0,app));
+    V1(app_menu,"addItem:",M0(get_class("NSMenuItem"),"separatorItem"));
+    V1(app_menu,"addItem:",menu_item(quit_title,"terminate:","q",0,app));
+    V1(app_item,"setSubmenu:",app_menu);
+    V1(bar,"addItem:",app_item);
+    /* File menu */
+    id file_item=M0(get_class("NSMenuItem"),"new");
+    id file_menu=M1(M0(get_class("NSMenu"),"alloc"),"initWithTitle:",string("File"));
+    V1(file_menu,"addItem:",menu_item(string("Close Window"),"performClose:","w",0,NULL));
+    V1(file_item,"setSubmenu:",file_menu);
+    V1(bar,"addItem:",file_item);
+    /* Window menu */
+    id win_item=M0(get_class("NSMenuItem"),"new");
+    id win_menu=M1(M0(get_class("NSMenu"),"alloc"),"initWithTitle:",string("Window"));
+    V1(win_menu,"addItem:",menu_item(string("Minimize"),"performMiniaturize:","m",0,NULL));
+    V1(win_menu,"addItem:",menu_item(string("Zoom"),"performZoom:","",0,NULL));
+    V1(win_menu,"addItem:",M0(get_class("NSMenuItem"),"separatorItem"));
+    V1(win_menu,"addItem:",menu_item(string("Enter Full Screen"),"toggleFullScreen:","f",(1ul<<20)|(1ul<<18),NULL));
+    V1(win_item,"setSubmenu:",win_menu);
+    V1(bar,"addItem:",win_item);
+    V1(app,"setMainMenu:",bar);
+    V1(app,"setWindowsMenu:",win_menu);
+}
 static void pump(id ev) {
     if(!ev)return;
     fw_window *w=find_window(M0(ev,"window"));
@@ -245,12 +346,20 @@ static void pump(id ev) {
     e.x=(float)(pt.x*scale);e.y=(float)((r.size.height-pt.y)*scale);
     if(type==1||type==2||type==3||type==4||type==25||type==26) {
         if(pt.y>r.size.height){V1(app,"sendEvent:",ev);return;}
+        if((type==1||type==3||type==25) && !B0(w->window,"isKeyWindow"))
+            V1(w->window,"makeKeyAndOrderFront:",NULL);
         e.kind=(type==1||type==3||type==25)?5:6;
         e.button=(type==1||type==2)?1:((type==3||type==4)?3:2);
     } else if(type==5||type==6||type==7||type==27) e.kind=4;
-    else if(type==22){e.kind=7;e.wheel_y=(float)D0(ev,"scrollingDeltaY");e.wheel_x=(float)D0(ev,"scrollingDeltaX");if(L0(ev,"hasPreciseScrollingDeltas")){e.wheel_y/=10;e.wheel_x/=10;}}
+    else if(type==22){e.kind=7;e.wheel_y=(float)D0(ev,"scrollingDeltaY");e.wheel_x=(float)D0(ev,"scrollingDeltaX");if(B0(ev,"hasPreciseScrollingDeltas")){e.wheel_y/=48.0f;e.wheel_x/=48.0f;}}
+    else if(type==30){double m=D0(ev,"magnification");if(m==0.0)return;e.kind=15;e.pinch=(float)exp(m);}
     else if(type==10||type==11) {
-        e.kind=type==10?8:9;e.repeated=(int)L0(ev,"isARepeat");
+        if(type==10 && (e.mods&8)) {
+            id menu=M0(app,"mainMenu");
+            if(menu && ((signed char(*)(id,sel_t,id))message)(menu,S("performKeyEquivalent:"),ev)) return;
+            if((e.mods&~(1|8))==0 && (unsigned short)L0(ev,"keyCode")==50){V1(app,"sendEvent:",ev);return;}
+        }
+        e.kind=type==10?8:9;e.repeated=(int)B0(ev,"isARepeat");
         id chars=M0(ev,"charactersIgnoringModifiers");
         const char *plain=(const char*)M0(chars,"UTF8String");
         unsigned short k=(unsigned short)L0(ev,"keyCode");
@@ -279,14 +388,25 @@ void *fw_open(const char *title,int width,int height) {
         id pool=M0(get_class("NSAutoreleasePool"),"new");
         app=M0(get_class("NSApplication"),"sharedApplication");
         ((void(*)(id,sel_t,long))message)(app,S("setActivationPolicy:"),0);
-        V0(app,"finishLaunching");
         mode=M0(string("kCFRunLoopDefaultMode"),"retain");
         id (*allocate)(id,const char*,size_t)=dlsym(RTLD_DEFAULT,"objc_allocateClassPair");
         void (*register_class)(id)=dlsym(RTLD_DEFAULT,"objc_registerClassPair");
         signed char (*add)(id,sel_t,void*,const char*)=dlsym(RTLD_DEFAULT,"class_addMethod");
         delegate_class=allocate(get_class("NSObject"),"FortwinWindowDelegate",0);
         add(delegate_class,S("windowShouldClose:"),(void*)should_close,"c@:@");
-        add(delegate_class,S("windowDidResize:"),(void*)resized,"v@:@");register_class(delegate_class);
+        add(delegate_class,S("windowDidResize:"),(void*)resized,"v@:@");
+        add(delegate_class,S("windowDidChangeBackingProperties:"),(void*)resized,"v@:@");
+        register_class(delegate_class);
+        app_delegate_class=allocate(get_class("NSObject"),"FortwinAppDelegate",0);
+        add(app_delegate_class,S("applicationShouldTerminate:"),(void*)app_should_terminate,"Q@:@");
+        add(app_delegate_class,S("applicationShouldTerminateAfterLastWindowClosed:"),(void*)app_terminate_after_last_closed,"c@:@");
+        add(app_delegate_class,S("application:openFile:"),(void*)app_open_file,"c@:@@");
+        add(app_delegate_class,S("application:openFiles:"),(void*)app_open_files,"v@:@@");
+        register_class(app_delegate_class);
+        app_delegate=M0(app_delegate_class,"new");
+        V1(app,"setDelegate:",app_delegate);
+        setup_macos_menu();
+        V0(app,"finishLaunching");
         V0(pool,"drain");
     }
     fw_window *w=calloc(1,sizeof *w);if(!w)return NULL;
@@ -297,9 +417,20 @@ void *fw_open(const char *title,int width,int height) {
         M0(get_class("NSWindow"),"alloc"),S("initWithContentRect:styleMask:backing:defer:"),rect,15,2,0);
     if(!w->window){free(w);V0(pool,"drain");return NULL;}
     B1(w->window,"setReleasedWhenClosed:",0);
+    ((void(*)(id,sel_t,unsigned long))message)(w->window,S("setCollectionBehavior:"),1ul<<7);
     w->view=M0(w->window,"contentView");B1(w->view,"setWantsLayer:",1);
+    B1(M0(w->view,"layer"),"setOpaque:",1);
     B1(w->window,"setAcceptsMouseMovedEvents:",1);
-    V1(w->window,"setTitle:",string(title));V0(w->window,"center");
+    V1(w->window,"setTitle:",string(title));
+    if(!windows) {
+        V0(w->window,"center");
+    } else {
+        id ref=M0(app,"keyWindow");
+        if(!ref || !find_window(ref))ref=windows->window;
+        rect_t f=bounds(ref,"frame");
+        point_t pt={f.origin.x,f.origin.y+f.size.height};
+        ((point_t(*)(id,sel_t,point_t))message)(w->window,S("cascadeTopLeftFromPoint:"),pt);
+    }
     w->delegate=M0(delegate_class,"new");V1(w->window,"setDelegate:",w->delegate);
     w->next=windows;windows=w;V0(pool,"drain");return w;
 }
@@ -309,12 +440,15 @@ void fw_close(void *p) {
     V0(w->delegate,"release");V0(w->window,"release");free(w);
 }
 int fw_event(void *p,fw_event_t *e) {
-    fw_window *w=p;id pool=M0(get_class("NSAutoreleasePool"),"new");
-    if(held_event){pump(held_event);V0(held_event,"release");held_event=NULL;}
-    id ev;
-    while((ev=((id(*)(id,sel_t,unsigned long,id,id,signed char))message)(app,
-        S("nextEventMatchingMask:untilDate:inMode:dequeue:"),~0ul,M0(get_class("NSDate"),"distantPast"),mode,1)))pump(ev);
-    V0(app,"updateWindows");V0(pool,"drain");
+    fw_window *w=p;
+    if(w->head==w->tail || held_event) {
+        id pool=M0(get_class("NSAutoreleasePool"),"new");
+        if(held_event){pump(held_event);V0(held_event,"release");held_event=NULL;}
+        id ev;
+        while((ev=((id(*)(id,sel_t,unsigned long,id,id,signed char))message)(app,
+            S("nextEventMatchingMask:untilDate:inMode:dequeue:"),~0ul,M0(get_class("NSDate"),"distantPast"),mode,1)))pump(ev);
+        V0(app,"updateWindows");V0(pool,"drain");
+    }
     if(w->head==w->tail)return 0;*e=w->events[w->head];w->head=(w->head+1)%2048;return 1;
 }
 void fw_info(void *p,int *width,int *height,float *scale) {
@@ -322,7 +456,9 @@ void fw_info(void *p,int *width,int *height,float *scale) {
     *width=(int)lround(r.size.width**scale);*height=(int)lround(r.size.height**scale);
 }
 void fw_wait(void *p,int ms) {
-    fw_window *w=p;if(w->head!=w->tail || held_event)return;
+    (void)p;
+    if(held_event || open_head!=open_tail)return;
+    for(fw_window *x=windows;x;x=x->next)if(x->head!=x->tail)return;
     id pool=M0(get_class("NSAutoreleasePool"),"new");
     id until=ms<0?M0(get_class("NSDate"),"distantFuture"):
         ((id(*)(id,sel_t,double))message)(get_class("NSDate"),S("dateWithTimeIntervalSinceNow:"),ms/1000.0);
@@ -343,20 +479,34 @@ void fw_visible(void *p,int visible){fw_window *w=p;if(visible){V1(w->window,"ma
 void fw_maximize(void *p){V1(((fw_window*)p)->window,"zoom:",NULL);}
 static void release_pixels(void *info,const void *data,size_t size){(void)info;(void)size;free((void*)data);}
 void fw_present(void *p,const unsigned char *rgba,int width,int height) {
-    fw_window *w=p;void *pixels=malloc((size_t)width*height*4);if(!pixels)return;
-    memcpy(pixels,rgba,(size_t)width*height*4);
-    void *(*space_new)(void)=dlsym(RTLD_DEFAULT,"CGColorSpaceCreateDeviceRGB");
-    void *(*provider_new)(void*,const void*,size_t,void*)=dlsym(RTLD_DEFAULT,"CGDataProviderCreateWithData");
-    void *(*image_new)(size_t,size_t,size_t,size_t,size_t,void*,unsigned,void*,const double*,signed char,int)=dlsym(RTLD_DEFAULT,"CGImageCreate");
-    void (*space_free)(void*)=dlsym(RTLD_DEFAULT,"CGColorSpaceRelease");
-    void (*provider_free)(void*)=dlsym(RTLD_DEFAULT,"CGDataProviderRelease");
-    void (*image_free)(void*)=dlsym(RTLD_DEFAULT,"CGImageRelease");
-    void *space=space_new(),*provider=provider_new(NULL,pixels,(size_t)width*height*4,(void*)release_pixels);
-    void *image=image_new(width,height,8,32,(size_t)width*4,space,3,provider,NULL,0,0);
+    static void *(*provider_new)(void*,const void*,size_t,void*);
+    static void *(*image_new)(size_t,size_t,size_t,size_t,size_t,void*,unsigned,void*,const double*,signed char,int);
+    static void (*provider_free)(void*);
+    static void (*image_free)(void*);
+    static void *space;
+    static id catx;
+    if(!space){
+        void *(*space_new)(void)=dlsym(RTLD_DEFAULT,"CGColorSpaceCreateDeviceRGB");
+        provider_new=dlsym(RTLD_DEFAULT,"CGDataProviderCreateWithData");
+        image_new=dlsym(RTLD_DEFAULT,"CGImageCreate");
+        provider_free=dlsym(RTLD_DEFAULT,"CGDataProviderRelease");
+        image_free=dlsym(RTLD_DEFAULT,"CGImageRelease");
+        space=space_new();
+        catx=get_class("CATransaction");
+    }
+    fw_window *w=p;size_t bytes=(size_t)width*height*4;
+    void *pixels=malloc(bytes);if(!pixels)return;
+    memcpy(pixels,rgba,bytes);
+    void *provider=provider_new(NULL,pixels,bytes,(void*)release_pixels);
+    void *image=image_new(width,height,8,32,(size_t)width*4,space,5,provider,NULL,0,0);
+    id pool=M0(get_class("NSAutoreleasePool"),"new");
     id layer=M0(w->view,"layer");
+    if(catx){V0(catx,"begin");B1(catx,"setDisableActions:",1);}
     V1(layer,"setContents:",image);
     ((void(*)(id,sel_t,double))message)(layer,S("setContentsScale:"),D0(w->window,"backingScaleFactor"));
-    image_free(image);provider_free(provider);space_free(space);
+    if(catx){V0(catx,"commit");V0(catx,"flush");}
+    V0(pool,"drain");
+    image_free(image);provider_free(provider);
 }
 void fw_clipboard_set(const char *text){id paste=M0(get_class("NSPasteboard"),"generalPasteboard");V0(paste,"clearContents");((signed char(*)(id,sel_t,id,id))message)(paste,S("setString:forType:"),string(text),string("public.utf8-plain-text"));}
 int fw_clipboard_get(char *text,int capacity){id value=M1(M0(get_class("NSPasteboard"),"generalPasteboard"),"stringForType:",string("public.utf8-plain-text"));const char *s=value?(const char*)M0(value,"UTF8String"):NULL;if(!s)return 0;size_t n=strlen(s);if(capacity>(int)n)memcpy(text,s,n+1);return (int)n;}
@@ -364,6 +514,11 @@ int fw_mods(void){unsigned long flags=L0(get_class("NSEvent"),"modifierFlags");r
 double fw_time(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
 #endif
 
+#ifdef _WIN32
+int fw_pop_open_file(char *out, int capacity) {
+    (void)out; (void)capacity; return 0;
+}
+#endif
 #if defined(_WIN32) || defined(__APPLE__)
 void fw_send_key(void *p, int codepoint, int state) {
     fw_window *w=p;
