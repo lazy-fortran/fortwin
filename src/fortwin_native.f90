@@ -7,10 +7,10 @@ module fortwin_native
         win_wake, win_set_title, win_set_size, win_set_visible, win_set_background, &
         win_maximize, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
-        win_mods_down, win_time, win_send_key
+        win_mods_down, win_time, win_send_key, win_pop_open_file
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
-        WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE
+        WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH
     public :: WIN_MOD_SHIFT, WIN_MOD_CTRL, WIN_MOD_ALT, WIN_MOD_META
 
     public :: win_present_pixels, win_native_handle
@@ -18,7 +18,8 @@ module fortwin_native
     integer, parameter :: WIN_EV_NONE = 0, WIN_EV_CLOSE = 1, WIN_EV_RESIZE = 2, &
         WIN_EV_EXPOSE = 3, WIN_EV_MOTION = 4, WIN_EV_BUTTON_DOWN = 5, WIN_EV_BUTTON_UP = 6, &
         WIN_EV_WHEEL = 7, WIN_EV_KEY_DOWN = 8, WIN_EV_KEY_UP = 9, WIN_EV_TEXT = 10, &
-        WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14
+        WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14, &
+        WIN_EV_PINCH = 15
     integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
 
     type :: win_event_t
@@ -26,6 +27,7 @@ module fortwin_native
         real :: x = 0, y = 0 ! pointer position in pixels
         integer :: button = 0 ! 1 left, 2 middle, 3 right
         real :: wheel_x = 0, wheel_y = 0 ! wheel steps, y positive away from the user
+        real :: pinch = 1.0 ! multiplicative scale factor of WIN_EV_PINCH
         integer :: key = WIN_KEY_NONE ! a named key (WIN_KEY_*) or WIN_KEY_NONE
         integer :: codepoint = 0 ! the key's unshifted character, for shortcuts
         integer :: mods = 0 ! WIN_MOD_* held
@@ -42,7 +44,7 @@ module fortwin_native
     end type
     type, bind(C) :: native_event_t
         integer(c_int) :: kind, button, key, codepoint, mods, repeated
-        real(c_float) :: x, y, wheel_x, wheel_y
+        real(c_float) :: x, y, wheel_x, wheel_y, pinch
         character(c_char) :: text(64)
     end type
     interface
@@ -119,6 +121,11 @@ module fortwin_native
             type(c_ptr), value :: p
             integer(c_int), value :: codepoint, state
         end subroutine
+        integer(c_int) function fw_pop_open_file(text, cap) bind(C)
+            import c_char, c_int
+            character(c_char), intent(out) :: text(*)
+            integer(c_int), value :: cap
+        end function
         real(c_double) function fw_time() bind(C)
             import c_double
         end function
@@ -163,6 +170,7 @@ contains
         ev%button = e%button
         ev%wheel_x = e%wheel_x
         ev%wheel_y = e%wheel_y
+        ev%pinch = merge(e%pinch, 1.0, e%kind == WIN_EV_PINCH .and. e%pinch > 0.0)
         ev%key = e%key
         ev%codepoint = e%codepoint
         ev%mods = e%mods
@@ -269,5 +277,24 @@ contains
         integer, intent(in) :: codepoint, state
         call fw_send_key(win%conn, int(codepoint,c_int), int(state,c_int))
     end subroutine
+    function win_pop_open_file() result(path)
+        character(:), allocatable :: path
+        character(c_char) :: buf(4096)
+        integer :: n, k
+        n = fw_pop_open_file(buf, 4096_c_int)
+        if (n <= 0) then
+            path = ""
+            return
+        end if
+        n = min(n, 4095)
+        path = repeat(" ", n)
+        do k = 1, n
+            if (buf(k) == c_null_char) then
+                path = path(1:k - 1)
+                exit
+            end if
+            path(k:k) = buf(k)
+        end do
+    end function
 end module fortwin_native
 

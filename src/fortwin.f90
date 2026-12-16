@@ -21,16 +21,18 @@ module fortwin
         win_wake, win_set_title, win_set_size, win_set_visible, win_set_background, &
         win_maximize, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
-        win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels
+        win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
+        win_pop_open_file
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
-        WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE
+        WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH
     public :: WIN_MOD_SHIFT, WIN_MOD_CTRL, WIN_MOD_ALT, WIN_MOD_META
 
     integer, parameter :: WIN_EV_NONE = 0, WIN_EV_CLOSE = 1, WIN_EV_RESIZE = 2, &
         WIN_EV_EXPOSE = 3, WIN_EV_MOTION = 4, WIN_EV_BUTTON_DOWN = 5, WIN_EV_BUTTON_UP = 6, &
         WIN_EV_WHEEL = 7, WIN_EV_KEY_DOWN = 8, WIN_EV_KEY_UP = 9, WIN_EV_TEXT = 10, &
-        WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14
+        WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14, &
+        WIN_EV_PINCH = 15
     integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
 
     type :: win_event_t
@@ -38,6 +40,7 @@ module fortwin
         real :: x = 0, y = 0 ! pointer position in pixels
         integer :: button = 0 ! 1 left, 2 middle, 3 right
         real :: wheel_x = 0, wheel_y = 0 ! wheel steps, y positive away from the user
+        real :: pinch = 1.0 ! multiplicative scale factor of WIN_EV_PINCH
         integer :: key = WIN_KEY_NONE ! a named key (WIN_KEY_*) or WIN_KEY_NONE
         integer :: codepoint = 0 ! the key's unshifted character, for shortcuts
         integer :: mods = 0 ! WIN_MOD_* held
@@ -1087,6 +1090,11 @@ contains
                 achar(128 + iand(ishft(ucs, -6), 63)) // achar(128 + iand(ucs, 63))
         end if
     end function utf8
+
+    function win_pop_open_file() result(path)
+        character(len=:), allocatable :: path
+        path = ""
+    end function win_pop_open_file
 
 #endif
 end module fortwin
