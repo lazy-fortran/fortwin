@@ -19,7 +19,21 @@ typedef struct {
     fw_event_t events[2048]; int head, tail;
     unsigned char *pixels; int width, height;
     wchar_t high;
+    int cursor;
 } fw_window;
+static HCURSOR win32_cursor(int kind) {
+    LPCWSTR id;
+    switch (kind) {
+    case 1: id = MAKEINTRESOURCEW(32513); break; /* IDC_IBEAM */
+    case 2: id = MAKEINTRESOURCEW(32649); break; /* IDC_HAND */
+    case 3: id = MAKEINTRESOURCEW(32515); break; /* IDC_CROSS */
+    case 4: id = MAKEINTRESOURCEW(32646); break; /* IDC_SIZEALL */
+    case 5: id = MAKEINTRESOURCEW(32644); break; /* IDC_SIZEWE */
+    case 6: id = MAKEINTRESOURCEW(32645); break; /* IDC_SIZENS */
+    default: id = MAKEINTRESOURCEW(32512); break; /* IDC_ARROW */
+    }
+    return LoadCursorW(NULL, id);
+}
 static HANDLE wake_event;
 static void push(fw_window *w, fw_event_t e) {
     int next = (w->tail + 1) % 2048;
@@ -114,6 +128,9 @@ static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM a, LPARAM b) {
     }
     case WM_SETFOCUS: e.kind=12; break;
     case WM_KILLFOCUS: e.kind=13; break;
+    case WM_SETCURSOR:
+        if (LOWORD(b) == HTCLIENT) { SetCursor(win32_cursor(w->cursor)); return TRUE; }
+        return DefWindowProcW(hwnd,msg,a,b);
     default: return DefWindowProcW(hwnd,msg,a,b);
     }
     push(w,e); return 0;
@@ -155,6 +172,15 @@ void fw_title(void *p,const char *text) {wchar_t *s=wide(text);if(s){SetWindowTe
 void fw_size(void *p,int width,int height) {RECT r={0,0,width,height};AdjustWindowRect(&r,WS_OVERLAPPEDWINDOW,FALSE);SetWindowPos(((fw_window*)p)->window,NULL,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER);}
 void fw_visible(void *p,int visible) {ShowWindow(((fw_window*)p)->window,visible?SW_SHOW:SW_HIDE);}
 void fw_maximize(void *p) {ShowWindow(((fw_window*)p)->window,SW_MAXIMIZE);}
+void fw_cursor(void *p,int kind) {
+    fw_window *w=p; if(!w)return;
+    if(kind<0||kind>6)kind=0;
+    if(w->cursor==kind)return;
+    w->cursor=kind;
+    POINT pt; RECT r;
+    if(GetCursorPos(&pt) && ScreenToClient(w->window,&pt) && GetClientRect(w->window,&r) && PtInRect(&r,pt))
+        SetCursor(win32_cursor(kind));
+}
 void fw_present(void *p,const unsigned char *rgba,int width,int height) {
     fw_window *w=p;size_t n=(size_t)width*height;
     if(w->width!=width || w->height!=height) {
@@ -220,8 +246,27 @@ int fw_pop_open_file(char *out,int capacity) {
 typedef struct fw_window {
     id window, view, delegate;
     fw_event_t events[2048]; int head,tail;
+    int cursor, inside;
     struct fw_window *next;
 } fw_window;
+static void apply_cursor(int kind) {
+    id cls=get_class("NSCursor");
+    if(!cls)return;
+    const char *sel;
+    switch(kind){
+    case 1: sel="IBeamCursor"; break;
+    case 2: sel="pointingHandCursor"; break;
+    case 3: sel="crosshairCursor"; break;
+    case 4: sel="openHandCursor"; break;
+    case 5: sel="resizeLeftRightCursor"; break;
+    case 6: sel="resizeUpDownCursor"; break;
+    default: sel="arrowCursor"; break;
+    }
+    id pool=M0(get_class("NSAutoreleasePool"),"new");
+    id cur=M0(cls,sel);
+    if(cur)V0(cur,"set");
+    V0(pool,"drain");
+}
 static fw_window *windows;
 void *fw_handle(void *p) {return p ? ((fw_window*)p)->window : NULL;}
 static id held_event;
@@ -343,14 +388,28 @@ static void pump(id ev) {
            ((flags&(1ul<<19))?4:0)|((flags&(1ul<<20))?8:0);
     point_t pt=((point_t(*)(id,sel_t))message)(ev,S("locationInWindow"));
     rect_t r=bounds(w->view,"bounds");double scale=D0(w->window,"backingScaleFactor");
+    int in_view=(pt.x>=0.0 && pt.y>=0.0 && pt.x<=r.size.width && pt.y<=r.size.height);
     e.x=(float)(pt.x*scale);e.y=(float)((r.size.height-pt.y)*scale);
     if(type==1||type==2||type==3||type==4||type==25||type==26) {
         if(pt.y>r.size.height){V1(app,"sendEvent:",ev);return;}
+        if(in_view){if(!w->inside){w->inside=1;apply_cursor(w->cursor);}}
         if((type==1||type==3||type==25) && !B0(w->window,"isKeyWindow"))
             V1(w->window,"makeKeyAndOrderFront:",NULL);
         e.kind=(type==1||type==3||type==25)?5:6;
         e.button=(type==1||type==2)?1:((type==3||type==4)?3:2);
-    } else if(type==5||type==6||type==7||type==27) e.kind=4;
+    } else if(type==5) {
+        if(!in_view) {
+            if(w->inside){w->inside=0;apply_cursor(0);e.kind=11;push(w,e);}
+            V1(app,"sendEvent:",ev);return;
+        }
+        if(!w->inside){w->inside=1;apply_cursor(w->cursor);}
+        e.kind=4;
+    } else if(type==6||type==7||type==27) {
+        e.kind=4;
+    } else if(type==9) {
+        if(w->inside){w->inside=0;apply_cursor(0);e.kind=11;push(w,e);}
+        V1(app,"sendEvent:",ev);return;
+    }
     else if(type==22){e.kind=7;e.wheel_y=(float)D0(ev,"scrollingDeltaY");e.wheel_x=(float)D0(ev,"scrollingDeltaX");if(B0(ev,"hasPreciseScrollingDeltas")){e.wheel_y/=48.0f;e.wheel_x/=48.0f;}}
     else if(type==30){double m=D0(ev,"magnification");if(m==0.0)return;e.kind=15;e.pinch=(float)exp(m);}
     else if(type==10||type==11) {
@@ -477,6 +536,13 @@ void fw_title(void *p,const char *s){V1(((fw_window*)p)->window,"setTitle:",stri
 void fw_size(void *p,int width,int height){fw_window *w=p;double scale=D0(w->window,"backingScaleFactor");((void(*)(id,sel_t,size_t2))message)(w->window,S("setContentSize:"),(size_t2){width/scale,height/scale});}
 void fw_visible(void *p,int visible){fw_window *w=p;if(visible){V1(w->window,"makeKeyAndOrderFront:",NULL);B1(app,"activateIgnoringOtherApps:",1);}else V1(w->window,"orderOut:",NULL);}
 void fw_maximize(void *p){V1(((fw_window*)p)->window,"zoom:",NULL);}
+void fw_cursor(void *p,int kind){
+    fw_window *w=p;if(!w)return;
+    if(kind<0||kind>6)kind=0;
+    if(w->cursor==kind)return;
+    w->cursor=kind;
+    if(w->inside)apply_cursor(kind);
+}
 static void release_pixels(void *info,const void *data,size_t size){(void)info;(void)size;free((void*)data);}
 void fw_present(void *p,const unsigned char *rgba,int width,int height) {
     static void *(*provider_new)(void*,const void*,size_t,void*);
