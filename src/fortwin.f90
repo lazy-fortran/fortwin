@@ -22,7 +22,7 @@ module fortwin
         win_maximize, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
-        win_pop_open_file
+        win_pop_open_file, win_set_menu
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH
@@ -35,6 +35,8 @@ module fortwin
         WIN_EV_WHEEL = 7, WIN_EV_KEY_DOWN = 8, WIN_EV_KEY_UP = 9, WIN_EV_TEXT = 10, &
         WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14, &
         WIN_EV_PINCH = 15
+    ! Never sent on X11, which has no menu bar of the system (win_set_menu).
+    integer, parameter :: WIN_EV_MENU = 16
     integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
     integer, parameter :: WIN_CURSOR_DEFAULT = 0, WIN_CURSOR_TEXT = 1, WIN_CURSOR_POINTER = 2, &
         WIN_CURSOR_CROSSHAIR = 3, WIN_CURSOR_MOVE = 4, WIN_CURSOR_RESIZE_EW = 5, &
@@ -1155,6 +1157,14 @@ contains
         character(len=:), allocatable :: path
         path = ""
     end function win_pop_open_file
+
+    logical function win_set_menu(win, spec) result(native)
+        !! X11 has no menu bar of the system: the application draws its menus.
+        type(window_t), intent(inout) :: win
+        character(*), intent(in) :: spec
+        native = .false.
+        if (len(spec) < 0 .or. win%id < 0) native = .false.
+    end function win_set_menu
 
 #endif
 end module fortwin
