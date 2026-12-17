@@ -61,6 +61,13 @@ program test_fortwin
         call check(peer_reads("clipboard", "utf8"), "another client reads our clipboard")
         call win_primary_set(a, sample("big"))
         call check(peer_reads("primary", "big"), "another client reads our 100 kB primary")
+        call peer_owns("clipboard", "html")
+        call check(read_until(a, "html", sample("html")), "clipboard HTML from another client")
+        call check(read_until(a, "clipboard", sample("utf8")), "and its text beside the HTML")
+        call win_clipboard_set(a, sample("utf8"), html=sample("html"))
+        call check(peer_reads("clipboard", "html"), "another client reads our clipboard as HTML")
+        call win_clipboard_set(a, sample("utf8"))
+        call check(len(win_clipboard_html(a)) == 0, "plain text on the clipboard has no HTML")
     end if
     call win_clipboard_set(b, "own")
     call check(win_clipboard_get(b) == "own", "own clipboard read back")
@@ -122,11 +129,14 @@ contains
         type(window_t), intent(inout) :: w
         character(*), intent(in) :: which, want
         character(len=:), allocatable :: got
+        type(win_event_t) :: ev
         real(8) :: t
         ok = .false.
         t = win_time()
         do while (win_time() - t < 3.0d0)
-            if (which == "clipboard") then
+            if (which == "html") then
+                got = win_clipboard_html(w)
+            else if (which == "clipboard") then
                 got = win_clipboard_get(w)
             else
                 got = win_primary_get(w)
@@ -134,6 +144,9 @@ contains
             ok = got == want
             if (ok) return
             call win_wait(w, 0.1)
+            ! as an application does: the peer taking the selection over
+            do while (win_next_event(w, ev))
+            end do
         end do
     end function read_until
 

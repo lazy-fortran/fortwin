@@ -664,12 +664,25 @@ void fw_present(void *p,const unsigned char *rgba,int width,int height) {
 }
 void fw_clipboard_set(const char *text){id paste=M0(get_class("NSPasteboard"),"generalPasteboard");V0(paste,"clearContents");((signed char(*)(id,sel_t,id,id))message)(paste,S("setString:forType:"),string(text),string("public.utf8-plain-text"));}
 int fw_clipboard_get(char *text,int capacity){id value=M1(M0(get_class("NSPasteboard"),"generalPasteboard"),"stringForType:",string("public.utf8-plain-text"));const char *s=value?(const char*)M0(value,"UTF8String"):NULL;if(!s)return 0;size_t n=strlen(s);if(capacity>(int)n)memcpy(text,s,n+1);return (int)n;}
+/* The text and, where given, the same content as HTML (public.html). */
+void fw_clipboard_set_html(const char *text,const char *html){
+    id paste=M0(get_class("NSPasteboard"),"generalPasteboard");V0(paste,"clearContents");
+    ((signed char(*)(id,sel_t,id,id))message)(paste,S("setString:forType:"),string(text),string("public.utf8-plain-text"));
+    if(html && *html)((signed char(*)(id,sel_t,id,id))message)(paste,S("setString:forType:"),string(html),string("public.html"));
+}
+int fw_clipboard_get_html(char *text,int capacity){
+    id value=M1(M0(get_class("NSPasteboard"),"generalPasteboard"),"stringForType:",string("public.html"));
+    const char *s=value?(const char*)M0(value,"UTF8String"):NULL;if(!s)return 0;
+    size_t n=strlen(s);if(capacity>(int)n)memcpy(text,s,n+1);return (int)n;
+}
 int fw_mods(void){unsigned long flags=L0(get_class("NSEvent"),"modifierFlags");return ((flags&(1ul<<17))?1:0)|((flags&(1ul<<18))?2:0)|((flags&(1ul<<19))?4:0)|((flags&(1ul<<20))?8:0);}
 double fw_time(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
 #endif
 
 #ifdef _WIN32
 int fw_menu(void *p, const char *spec) {(void)p;(void)spec;return 0;}
+void fw_clipboard_set_html(const char *text, const char *html) {(void)html; fw_clipboard_set(text);}
+int fw_clipboard_get_html(char *text, int capacity) {(void)text;(void)capacity;return 0;}
 int fw_pop_open_file(char *out, int capacity) {
     (void)out; (void)capacity; return 0;
 }

@@ -7,7 +7,7 @@ module fortwin_native
         win_wake, win_set_title, win_set_size, win_set_visible, win_set_background, &
         win_maximize, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
-        win_mods_down, win_time, win_send_key, win_pop_open_file, win_set_menu
+        win_mods_down, win_time, win_send_key, win_pop_open_file, win_set_menu, win_clipboard_html
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH, &
@@ -134,6 +134,15 @@ module fortwin_native
             type(c_ptr), value :: p
             integer(c_int), value :: codepoint, state
         end subroutine
+        subroutine fw_clipboard_set_html(text, html) bind(C)
+            import c_char
+            character(c_char), intent(in) :: text(*), html(*)
+        end subroutine
+        integer(c_int) function fw_clipboard_get_html(text, cap) bind(C)
+            import c_char, c_int
+            character(c_char), intent(out) :: text(*)
+            integer(c_int), value :: cap
+        end function
         integer(c_int) function fw_menu(p, spec) bind(C)
             import c_ptr, c_char, c_int
             type(c_ptr), value :: p
@@ -259,11 +268,37 @@ contains
     subroutine win_flush(win)
         type(window_t), intent(inout) :: win
     end subroutine
-    subroutine win_clipboard_set(win, text)
+    subroutine win_clipboard_set(win, text, html)
+        !! `text` on the clipboard, and with `html` the same content as HTML
+        !! for applications that keep formatting.
         type(window_t), intent(inout) :: win
         character(*), intent(in) :: text
-        call fw_clipboard_set(text // c_null_char)
+        character(*), intent(in), optional :: html
+        if (present(html)) then
+            call fw_clipboard_set_html(text // c_null_char, html // c_null_char)
+        else
+            call fw_clipboard_set(text // c_null_char)
+        end if
     end subroutine
+    function win_clipboard_html(win) result(text)
+        !! The clipboard's content as HTML, "" when it holds none.
+        type(window_t), intent(inout) :: win
+        character(:), allocatable :: text
+        character(c_char), allocatable :: buf(:)
+        integer :: n, k
+        allocate(buf(1))
+        n = fw_clipboard_get_html(buf, 0_c_int)
+        text = ""
+        if (n <= 0) return
+        deallocate(buf)
+        allocate(buf(n + 1))
+        n = fw_clipboard_get_html(buf, n + 1)
+        if (n <= 0) return
+        allocate(character(len=n) :: text)
+        do k = 1, n
+            text(k:k) = buf(k)
+        end do
+    end function
     function win_clipboard_get(win) result(text)
         type(window_t), intent(inout) :: win
         character(:), allocatable :: text

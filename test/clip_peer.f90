@@ -19,7 +19,9 @@ program clip_peer
     call get_command_argument(4, last)
     if (.not. win_open(w, "clip peer", 50, 50)) error stop "clip_peer: no display"
     if (mode == "own") then
-        if (which == "clipboard") then
+        if (which == "clipboard" .and. kind == "html") then
+            call win_clipboard_set(w, sample("utf8"), html=sample("html"))
+        else if (which == "clipboard") then
             call win_clipboard_set(w, sample(trim(kind)))
         else
             call win_primary_set(w, sample(trim(kind)))
@@ -32,7 +34,9 @@ program clip_peer
             end do
         end do
     else
-        if (which == "clipboard") then
+        if (which == "clipboard" .and. kind == "html") then
+            got = win_clipboard_html(w)
+        else if (which == "clipboard") then
             got = win_clipboard_get(w)
         else
             got = win_primary_get(w)
