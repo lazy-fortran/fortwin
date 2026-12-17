@@ -245,6 +245,7 @@ int fw_pop_open_file(char *out,int capacity) {
 }
 typedef struct fw_window {
     id window, view, delegate;
+    char *menu_spec;
     fw_event_t events[2048]; int head,tail;
     int cursor, inside;
     struct fw_window *next;
@@ -344,10 +345,86 @@ static id menu_item(id title,const char *action,const char *key,unsigned long ma
     if(mask)((void(*)(id,sel_t,unsigned long))message)(item,S("setKeyEquivalentModifierMask:"),mask);
     return item;
 }
-static void setup_macos_menu(void) {
+static id menu_target;
+/* An item of an application's menu was chosen: its tag goes to the key window. */
+static void menu_chosen(id self,sel_t sel,id sender) {
+    (void)self;(void)sel;
+    long tag=((long(*)(id,sel_t))message)(sender,S("tag"));
+    fw_window *w=find_window(M0(app,"keyWindow"));if(!w)w=windows;
+    if(w){fw_event_t e={0};e.kind=16;e.button=(int)tag;push(w,e);fw_wake();}
+}
+static id key_string(const char *k) {
+    /* named keys as AppKit's function-key characters, else the UTF-8 text */
+    static const struct {const char *name;unsigned short c;} named[]={
+        {"up",0xF700},{"down",0xF701},{"left",0xF702},{"right",0xF703},{"delete",0xF728},
+        {"backspace",8},{"enter",13},{"escape",27},{"tab",9},{"space",32},{"home",0xF729},
+        {"end",0xF72B},{"pageup",0xF72C},{"pagedown",0xF72D},{"insert",0xF727}};
+    unsigned short c=0;
+    for(size_t i=0;i<sizeof named/sizeof named[0];++i)if(!strcmp(k,named[i].name))c=named[i].c;
+    if(!c && (k[0]=='f'||k[0]=='F') && k[1]>='1' && k[1]<='9'){int n=atoi(k+1);if(n>=1&&n<=12)c=(unsigned short)(0xF704+n-1);}
+    if(!c)return string(k);
+    return ((id(*)(id,sel_t,const unsigned short*,unsigned long))message)(get_class("NSString"),
+        S("stringWithCharacters:length:"),&c,1);
+}
+static void add_app_menu(id bar);
+static void add_window_menu(id bar);
+static void apply_menu(const char *spec) {
+    /* Lines of tab-separated fields: "M title" a menu, "I tag flags key mods label"
+       an item (flags 1 disabled, 2 checked; mods 1 shift, 2 control, 4 option,
+       8 command), "S" a separator. */
+    id pool=M0(get_class("NSAutoreleasePool"),"new");
+    id bar=M0(get_class("NSMenu"),"new");
+    add_app_menu(bar);
+    id menu=NULL;
+    const char *at=spec;
+    while(at && *at){
+        const char *end=strchr(at,'\n');size_t n=end?(size_t)(end-at):strlen(at);
+        char *line=malloc(n+1);if(!line)break;memcpy(line,at,n);line[n]=0;
+        char *f[6]={0};int nf=0;char *p=line;
+        while(nf<6){f[nf++]=p;char *t=strchr(p,'\t');if(!t||nf==6)break;*t=0;p=t+1;}
+        if(line[0]=='M' && nf>=2){
+            id item=M0(get_class("NSMenuItem"),"new");
+            menu=M1(M0(get_class("NSMenu"),"alloc"),"initWithTitle:",string(f[1]));
+            B1(menu,"setAutoenablesItems:",0);
+            V1(item,"setTitle:",string(f[1]));
+            V1(item,"setSubmenu:",menu);
+            V1(bar,"addItem:",item);
+        } else if(line[0]=='S' && menu){
+            V1(menu,"addItem:",M0(get_class("NSMenuItem"),"separatorItem"));
+        } else if(line[0]=='I' && menu && nf==6){
+            long tag=atol(f[1]);int flags=atoi(f[2]);int mods=atoi(f[4]);
+            id item=((id(*)(id,sel_t,id,sel_t,id))message)(M0(get_class("NSMenuItem"),"alloc"),
+                S("initWithTitle:action:keyEquivalent:"),string(f[5]),S("fortwinMenu:"),
+                f[3][0]?key_string(f[3]):string(""));
+            V1(item,"setTarget:",menu_target);
+            ((void(*)(id,sel_t,long))message)(item,S("setTag:"),tag);
+            unsigned long mask=((mods&1)?(1ul<<17):0)|((mods&2)?(1ul<<18):0)|((mods&4)?(1ul<<19):0)|((mods&8)?(1ul<<20):0);
+            if(f[3][0])((void(*)(id,sel_t,unsigned long))message)(item,S("setKeyEquivalentModifierMask:"),mask);
+            B1(item,"setEnabled:",(flags&1)?0:1);
+            ((void(*)(id,sel_t,long))message)(item,S("setState:"),(flags&2)?1:0);
+            V1(menu,"addItem:",item);
+        }
+        free(line);
+        at=end?end+1:NULL;
+    }
+    add_window_menu(bar);
+    V1(app,"setMainMenu:",bar);
+    V0(pool,"drain");
+}
+int fw_menu(void *p,const char *spec) {
+    fw_window *w=p;if(!w)return 0;
+    free(w->menu_spec);w->menu_spec=strdup(spec?spec:"");
+    id key=M0(app,"keyWindow");
+    if(key==w->window || (!key && windows==w))apply_menu(w->menu_spec);
+    return 1;
+}
+static void became_key(id self,sel_t sel,id notification) {
+    (void)self;(void)sel;fw_window *w=find_window(M0(notification,"object"));
+    if(w && w->menu_spec)apply_menu(w->menu_spec);
+}
+static void add_app_menu(id bar) {
     id pinfo=M0(get_class("NSProcessInfo"),"processInfo");
     id name=pinfo?M0(pinfo,"processName"):string("App");
-    id bar=M0(get_class("NSMenu"),"new");
     /* App menu */
     id app_item=M0(get_class("NSMenuItem"),"new");
     id app_menu=M1(M0(get_class("NSMenu"),"alloc"),"initWithTitle:",name);
@@ -360,13 +437,8 @@ static void setup_macos_menu(void) {
     V1(app_menu,"addItem:",menu_item(quit_title,"terminate:","q",0,app));
     V1(app_item,"setSubmenu:",app_menu);
     V1(bar,"addItem:",app_item);
-    /* File menu */
-    id file_item=M0(get_class("NSMenuItem"),"new");
-    id file_menu=M1(M0(get_class("NSMenu"),"alloc"),"initWithTitle:",string("File"));
-    V1(file_menu,"addItem:",menu_item(string("Close Window"),"performClose:","w",0,NULL));
-    V1(file_item,"setSubmenu:",file_menu);
-    V1(bar,"addItem:",file_item);
-    /* Window menu */
+}
+static void add_window_menu(id bar) {
     id win_item=M0(get_class("NSMenuItem"),"new");
     id win_menu=M1(M0(get_class("NSMenu"),"alloc"),"initWithTitle:",string("Window"));
     V1(win_menu,"addItem:",menu_item(string("Minimize"),"performMiniaturize:","m",0,NULL));
@@ -375,8 +447,19 @@ static void setup_macos_menu(void) {
     V1(win_menu,"addItem:",menu_item(string("Enter Full Screen"),"toggleFullScreen:","f",(1ul<<20)|(1ul<<18),NULL));
     V1(win_item,"setSubmenu:",win_menu);
     V1(bar,"addItem:",win_item);
-    V1(app,"setMainMenu:",bar);
     V1(app,"setWindowsMenu:",win_menu);
+}
+static void setup_macos_menu(void) {
+    /* until an application gives its menus: the application, File and Window menus */
+    id bar=M0(get_class("NSMenu"),"new");
+    add_app_menu(bar);
+    id file_item=M0(get_class("NSMenuItem"),"new");
+    id file_menu=M1(M0(get_class("NSMenu"),"alloc"),"initWithTitle:",string("File"));
+    V1(file_menu,"addItem:",menu_item(string("Close Window"),"performClose:","w",0,NULL));
+    V1(file_item,"setSubmenu:",file_menu);
+    V1(bar,"addItem:",file_item);
+    add_window_menu(bar);
+    V1(app,"setMainMenu:",bar);
 }
 static void pump(id ev) {
     if(!ev)return;
@@ -455,7 +538,12 @@ void *fw_open(const char *title,int width,int height) {
         add(delegate_class,S("windowShouldClose:"),(void*)should_close,"c@:@");
         add(delegate_class,S("windowDidResize:"),(void*)resized,"v@:@");
         add(delegate_class,S("windowDidChangeBackingProperties:"),(void*)resized,"v@:@");
+        add(delegate_class,S("windowDidBecomeKey:"),(void*)became_key,"v@:@");
         register_class(delegate_class);
+        id target_class=allocate(get_class("NSObject"),"FortwinMenuTarget",0);
+        add(target_class,S("fortwinMenu:"),(void*)menu_chosen,"v@:@");
+        register_class(target_class);
+        menu_target=M0(target_class,"new");
         app_delegate_class=allocate(get_class("NSObject"),"FortwinAppDelegate",0);
         add(app_delegate_class,S("applicationShouldTerminate:"),(void*)app_should_terminate,"Q@:@");
         add(app_delegate_class,S("applicationShouldTerminateAfterLastWindowClosed:"),(void*)app_terminate_after_last_closed,"c@:@");
@@ -496,7 +584,7 @@ void *fw_open(const char *title,int width,int height) {
 void fw_close(void *p) {
     fw_window *w=p;fw_window **at=&windows;while(*at && *at!=w)at=&(*at)->next;
     if(*at)*at=w->next;V1(w->window,"setDelegate:",NULL);V0(w->window,"close");
-    V0(w->delegate,"release");V0(w->window,"release");free(w);
+    V0(w->delegate,"release");V0(w->window,"release");free(w->menu_spec);free(w);
 }
 int fw_event(void *p,fw_event_t *e) {
     fw_window *w=p;
@@ -581,6 +669,7 @@ double fw_time(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return 
 #endif
 
 #ifdef _WIN32
+int fw_menu(void *p, const char *spec) {(void)p;(void)spec;return 0;}
 int fw_pop_open_file(char *out, int capacity) {
     (void)out; (void)capacity; return 0;
 }

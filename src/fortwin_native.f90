@@ -7,10 +7,11 @@ module fortwin_native
         win_wake, win_set_title, win_set_size, win_set_visible, win_set_background, &
         win_maximize, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
-        win_mods_down, win_time, win_send_key, win_pop_open_file
+        win_mods_down, win_time, win_send_key, win_pop_open_file, win_set_menu
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
-        WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH
+        WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH, &
+        WIN_EV_MENU
     public :: WIN_MOD_SHIFT, WIN_MOD_CTRL, WIN_MOD_ALT, WIN_MOD_META
     public :: WIN_CURSOR_DEFAULT, WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, &
         WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
@@ -22,6 +23,8 @@ module fortwin_native
         WIN_EV_WHEEL = 7, WIN_EV_KEY_DOWN = 8, WIN_EV_KEY_UP = 9, WIN_EV_TEXT = 10, &
         WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14, &
         WIN_EV_PINCH = 15
+    ! An item of the window's menus (win_set_menu) was chosen; its tag is in `button`.
+    integer, parameter :: WIN_EV_MENU = 16
     integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
     integer, parameter :: WIN_CURSOR_DEFAULT = 0, WIN_CURSOR_TEXT = 1, WIN_CURSOR_POINTER = 2, &
         WIN_CURSOR_CROSSHAIR = 3, WIN_CURSOR_MOVE = 4, WIN_CURSOR_RESIZE_EW = 5, &
@@ -131,6 +134,11 @@ module fortwin_native
             type(c_ptr), value :: p
             integer(c_int), value :: codepoint, state
         end subroutine
+        integer(c_int) function fw_menu(p, spec) bind(C)
+            import c_ptr, c_char, c_int
+            type(c_ptr), value :: p
+            character(c_char), intent(in) :: spec(*)
+        end function
         integer(c_int) function fw_pop_open_file(text, cap) bind(C)
             import c_char, c_int
             character(c_char), intent(out) :: text(*)
@@ -298,6 +306,22 @@ contains
         integer, intent(in) :: codepoint, state
         call fw_send_key(win%conn, int(codepoint,c_int), int(state,c_int))
     end subroutine
+    logical function win_set_menu(win, spec) result(native)
+        !! The window's menus in the system menu bar (macOS), shown while the
+        !! window is the key window; false where the system has no menu bar of
+        !! its own and the application draws its menus. `spec` has one line per
+        !! entry, fields separated by tabs: "M<tab>title" begins a menu,
+        !! "I<tab>tag<tab>flags<tab>key<tab>mods<tab>label" adds an item (flags
+        !! 1 disabled, 2 checked; key a character or up, down, left, right,
+        !! delete, backspace, enter, escape, tab, space, home, end, pageup,
+        !! pagedown, insert, f1 to f12; mods WIN_MOD_*), "S" a separator.
+        !! Choosing an item gives a WIN_EV_MENU event with its tag.
+        type(window_t), intent(inout) :: win
+        character(*), intent(in) :: spec
+        native = .false.
+        if (.not. c_associated(win%conn)) return
+        native = fw_menu(win%conn, spec // c_null_char) /= 0
+    end function
     function win_pop_open_file() result(path)
         character(:), allocatable :: path
         character(c_char) :: buf(4096)
