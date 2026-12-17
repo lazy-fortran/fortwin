@@ -22,7 +22,7 @@ module fortwin
         win_maximize, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
-        win_pop_open_file, win_set_menu
+        win_pop_open_file, win_set_menu, win_clipboard_html
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH, &
@@ -59,6 +59,8 @@ module fortwin
 
     type :: selection_t
         character(len=:), allocatable :: text
+        ! the same content as HTML for clients that keep formatting ("": none)
+        character(len=:), allocatable :: html
         logical :: owned = .false.
     end type selection_t
 
@@ -76,6 +78,7 @@ module fortwin
         integer :: mods = 0, cursor = WIN_CURSOR_DEFAULT
         integer(c_int32_t) :: cursor_font = 0, cursors(0:6) = 0
         ! atoms
+        integer(c_int32_t) :: a_html = 0
         integer(c_int32_t) :: a_protocols = 0, a_delete = 0, a_clipboard = 0, a_primary = 1, &
             a_targets = 0, a_utf8 = 0, a_text = 0, a_incr = 0, a_property = 0, a_net_name = 0, &
             a_net_state = 0, a_max_h = 0, a_max_v = 0, a_timestamp = 0
@@ -191,6 +194,7 @@ contains
         win%a_clipboard = atom(win, "CLIPBOARD")
         win%a_targets = atom(win, "TARGETS")
         win%a_utf8 = atom(win, "UTF8_STRING")
+        win%a_html = atom(win, "text/html")
         win%a_text = atom(win, "TEXT")
         win%a_incr = atom(win, "INCR")
         win%a_property = atom(win, "FORTWIN_SELECTION")
@@ -525,7 +529,9 @@ contains
         select case (kind)
         case (2, 3) ! KeyPress, KeyRelease
             state = u16(b, 28)
-            win%last_time = transfer(b(5:8), win%last_time)
+            ! only the server's own times: a selection claimed with the made-up
+            ! time of a sent event is refused by the server without a word
+            if (b(1) >= 0) win%last_time = transfer(b(5:8), win%last_time)
             call set_mods(win, state)
             if (kind == 3 .and. peek) then
                 ! Auto-repeat comes as release and press with one time stamp.
@@ -899,11 +905,66 @@ contains
 
     ! --- selections ------------------------------------------------------------------
 
-    subroutine win_clipboard_set(win, text)
+    subroutine win_clipboard_set(win, text, html)
+        !! `text` on the clipboard, and with `html` the same content as HTML
+        !! for applications that keep formatting.
         type(window_t), intent(inout) :: win
         character(*), intent(in) :: text
+        character(*), intent(in), optional :: html
         call own(win, win%a_clipboard, text)
+        win%clipboard%html = ""
+        if (present(html)) win%clipboard%html = html
     end subroutine win_clipboard_set
+
+    function win_clipboard_html(win) result(html)
+        !! The clipboard's content as HTML, "" when it holds none.
+        type(window_t), intent(inout) :: win
+        character(len=:), allocatable :: html
+        if (win%clipboard%owned) then
+            html = ""
+            if (allocated(win%clipboard%html)) html = win%clipboard%html
+        else
+            html = from_utf16(request(win, win%a_clipboard, win%a_html))
+        end if
+    end function win_clipboard_html
+
+    function from_utf16(s) result(t)
+        !! HTML some browsers put on the clipboard as UTF-16 with a byte order
+        !! mark, in UTF-8; other text unchanged.
+        character(*), intent(in) :: s
+        character(len=:), allocatable :: t
+        integer :: k, u, lo
+        logical :: le
+        t = s
+        if (len(s) < 2) return
+        if (s(1:2) == achar(255) // achar(254)) then
+            le = .true.
+        else if (s(1:2) == achar(254) // achar(255)) then
+            le = .false.
+        else
+            return
+        end if
+        t = ""
+        k = 3
+        do while (k + 1 <= len(s))
+            if (le) then
+                u = iachar(s(k:k)) + 256 * iachar(s(k + 1:k + 1))
+            else
+                u = 256 * iachar(s(k:k)) + iachar(s(k + 1:k + 1))
+            end if
+            k = k + 2
+            if (u >= 55296 .and. u <= 56319 .and. k + 1 <= len(s)) then
+                if (le) then
+                    lo = iachar(s(k:k)) + 256 * iachar(s(k + 1:k + 1))
+                else
+                    lo = 256 * iachar(s(k:k)) + iachar(s(k + 1:k + 1))
+                end if
+                k = k + 2
+                u = 65536 + (u - 55296) * 1024 + (lo - 56320)
+            end if
+            t = t // utf8(u)
+        end do
+    end function from_utf16
 
     subroutine win_primary_set(win, text)
         type(window_t), intent(inout) :: win
@@ -917,7 +978,7 @@ contains
         if (win%clipboard%owned) then
             text = win%clipboard%text
         else
-            text = request(win, win%a_clipboard)
+            text = request(win, win%a_clipboard, win%a_utf8)
         end if
     end function win_clipboard_get
 
@@ -927,7 +988,7 @@ contains
         if (win%primary%owned) then
             text = win%primary%text
         else
-            text = request(win, win%a_primary)
+            text = request(win, win%a_primary, win%a_utf8)
         end if
     end function win_primary_get
 
@@ -938,9 +999,11 @@ contains
         type(xcb_cookie_t) :: ck
         if (selection == win%a_clipboard) then
             win%clipboard%text = text
+            win%clipboard%html = ""
             win%clipboard%owned = .true.
         else
             win%primary%text = text
+            win%primary%html = ""
             win%primary%owned = .true.
         end if
         ck = xcb_set_selection_owner(win%conn, win%id, selection, win%last_time)
@@ -957,12 +1020,13 @@ contains
     subroutine answer_request(win, b)
         !! Another client asks for our selection: UTF8_STRING, STRING or TEXT
         !! as one property (large texts are rare enough not to use INCR here),
-        !! TARGETS as the list of those.
+        !! text/html where we hold HTML, TARGETS as the list of those.
         type(window_t), intent(inout) :: win
         integer(c_int8_t), intent(in) :: b(32)
         integer(c_int32_t) :: requestor, selection, target, property
-        integer(c_int32_t), target :: targets(4)
-        character(len=:), allocatable, target :: text
+        integer(c_int32_t), target :: targets(5)
+        character(len=:), allocatable, target :: text, html
+        integer(c_int32_t) :: n_targets
         integer(c_int8_t) :: ev(32)
         type(xcb_cookie_t) :: ck
         requestor = transfer(b(13:16), 0_c_int32_t)
@@ -971,12 +1035,20 @@ contains
         property = transfer(b(25:28), 0_c_int32_t)
         if (property == 0) property = target
         text = ""
-        if (selection == win%a_clipboard .and. win%clipboard%owned) text = win%clipboard%text
+        html = ""
+        if (selection == win%a_clipboard .and. win%clipboard%owned) then
+            text = win%clipboard%text
+            if (allocated(win%clipboard%html)) html = win%clipboard%html
+        end if
         if (selection == win%a_primary .and. win%primary%owned) text = win%primary%text
         if (target == win%a_targets) then
-            targets = [win%a_targets, win%a_utf8, 31_c_int32_t, win%a_text]
+            targets = [win%a_targets, win%a_utf8, 31_c_int32_t, win%a_text, win%a_html]
+            n_targets = merge(5_c_int32_t, 4_c_int32_t, len(html) > 0)
             ck = xcb_change_property(win%conn, 0_c_int8_t, requestor, property, 4_c_int32_t, &
-                32_c_int8_t, 4_c_int32_t, c_loc(targets))
+                32_c_int8_t, n_targets, c_loc(targets))
+        else if (target == win%a_html .and. len(html) > 0) then
+            ck = xcb_change_property(win%conn, 0_c_int8_t, requestor, property, win%a_html, &
+                8_c_int8_t, int(len(html), c_int32_t), c_loc(html))
         else if (target == win%a_utf8 .or. target == 31 .or. target == win%a_text) then
             if (len(text) == 0) text = " "
             ck = xcb_change_property(win%conn, 0_c_int8_t, requestor, property, &
@@ -996,11 +1068,12 @@ contains
         if (xcb_flush(win%conn) > 0) continue
     end subroutine answer_request
 
-    function request(win, selection) result(text)
-        !! The owner's text as UTF8_STRING (incremental transfers included),
-        !! waiting up to two seconds; other events meanwhile are kept.
+    function request(win, selection, target) result(text)
+        !! The owner's content as `target` (UTF8_STRING, text/html), incremental
+        !! transfers included, waiting up to two seconds; other events
+        !! meanwhile are kept.
         type(window_t), intent(inout) :: win
-        integer(c_int32_t), intent(in) :: selection
+        integer(c_int32_t), intent(in) :: selection, target
         character(len=:), allocatable :: text
         type(xcb_cookie_t) :: ck
         type(c_ptr) :: p
@@ -1010,7 +1083,7 @@ contains
         type(pollfd_t) :: fds(1)
         logical :: incr
         text = ""
-        ck = xcb_convert_selection(win%conn, win%id, selection, win%a_utf8, win%a_property, &
+        ck = xcb_convert_selection(win%conn, win%id, selection, target, win%a_property, &
             win%last_time)
         if (xcb_flush(win%conn) > 0) continue
         deadline = win_time() + 2.0d0
