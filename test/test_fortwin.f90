@@ -97,6 +97,12 @@ program test_fortwin
     call check_destroyed_window()
     call check_fullscreen_state()
 
+    ! The X server ends under the windows: they close instead of drawing on.
+    if (own_server) then
+        call execute_command_line("kill $(cat " // pidfile() // ") 2>/dev/null", exitstat=k)
+        call check(wait_for(a, WIN_EV_CLOSE), "a window whose X server ended is closed")
+    end if
+
     call win_close(a)
     call win_close(b)
     if (own_server) call execute_command_line("kill $(cat " // pidfile() // ") 2>/dev/null; rm -f " &
