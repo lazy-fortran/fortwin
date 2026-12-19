@@ -5,7 +5,7 @@ module fortwin_native
     private
     public :: window_t, win_event_t, win_open, win_close, win_next_event, win_wait, &
         win_wake, win_set_title, win_set_size, win_set_visible, win_set_background, &
-        win_maximize, win_set_cursor, &
+        win_maximize, win_set_fullscreen, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_pop_open_file, win_set_menu, win_clipboard_html
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
@@ -105,6 +105,11 @@ module fortwin_native
         subroutine fw_maximize(p) bind(C)
             import c_ptr
             type(c_ptr), value :: p
+        end subroutine
+        subroutine fw_fullscreen(p, on) bind(C)
+            import c_ptr, c_int
+            type(c_ptr), value :: p
+            integer(c_int), value :: on
         end subroutine
         subroutine fw_cursor(p, kind) bind(C)
             import c_ptr, c_int
@@ -248,6 +253,13 @@ contains
     subroutine win_maximize(win)
         type(window_t), intent(inout) :: win
         call fw_maximize(win%conn)
+    end subroutine
+    subroutine win_set_fullscreen(win, on)
+        !! The window over the whole screen, or back to its place.
+        type(window_t), intent(inout) :: win
+        logical, intent(in) :: on
+        if (.not. c_associated(win%conn)) return
+        call fw_fullscreen(win%conn, merge(1_c_int, 0_c_int, on))
     end subroutine
     subroutine win_set_cursor(win, kind)
         type(window_t), intent(inout) :: win

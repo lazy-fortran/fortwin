@@ -8,7 +8,7 @@ module fortwin
     !! Windows on X11 through libxcb, in Fortran: one window with keyboard
     !! (XKB layouts and Compose through libxkbcommon, else the core keymap), pointer,
     !! wheel, clipboard and primary selection (owner and requester, incremental
-    !! transfers), title, size, maximisation, visibility, display scale, and a
+    !! transfers), title, size, maximisation, full screen, visibility, display scale, and a
     !! wait that other threads can end through a pipe.
     use iso_fortran_env, only: int8, int16, int32, int64
     use fortwin_xcb
@@ -19,7 +19,7 @@ module fortwin
     private
     public :: window_t, win_event_t, win_open, win_close, win_next_event, win_wait, &
         win_wake, win_set_title, win_set_size, win_set_visible, win_set_background, &
-        win_maximize, win_set_cursor, &
+        win_maximize, win_set_fullscreen, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
         win_pop_open_file, win_set_menu, win_clipboard_html
@@ -81,7 +81,7 @@ module fortwin
         integer(c_int32_t) :: a_html = 0
         integer(c_int32_t) :: a_protocols = 0, a_delete = 0, a_clipboard = 0, a_primary = 1, &
             a_targets = 0, a_utf8 = 0, a_text = 0, a_incr = 0, a_property = 0, a_net_name = 0, &
-            a_net_state = 0, a_max_h = 0, a_max_v = 0, a_timestamp = 0
+            a_net_state = 0, a_max_h = 0, a_max_v = 0, a_timestamp = 0, a_fullscreen = 0
         type(selection_t) :: clipboard, primary
         ! keyboard
         integer :: min_keycode = 8, max_keycode = 255, per_keycode = 0
@@ -202,6 +202,7 @@ contains
         win%a_net_state = atom(win, "_NET_WM_STATE")
         win%a_max_h = atom(win, "_NET_WM_STATE_MAXIMIZED_HORZ")
         win%a_max_v = atom(win, "_NET_WM_STATE_MAXIMIZED_VERT")
+        win%a_fullscreen = atom(win, "_NET_WM_STATE_FULLSCREEN")
         win%a_timestamp = atom(win, "TIMESTAMP")
         atoms(1) = win%a_delete
         ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_protocols, 4_c_int32_t, &
@@ -376,7 +377,6 @@ contains
         !! the window manager afterwards.
         type(window_t), intent(inout) :: win
         integer(c_int32_t), target :: states(2)
-        integer(c_int8_t) :: ev(32)
         type(xcb_cookie_t) :: ck
         if (.not. win%visible) then
             win%maximize_on_map = .true.
@@ -384,21 +384,48 @@ contains
             ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_net_state, 4_c_int32_t, &
                 32_c_int8_t, 2_c_int32_t, c_loc(states))
         else
-            ev = 0
-            ev(1) = 33 ! ClientMessage
-            ev(2) = 32 ! format
-            ev(5:8) = transfer(win%id, ev(1:4))
-            ev(9:12) = transfer(win%a_net_state, ev(1:4))
-            ev(13:16) = transfer(1_c_int32_t, ev(1:4)) ! _NET_WM_STATE_ADD
-            ev(17:20) = transfer(win%a_max_v, ev(1:4))
-            ev(21:24) = transfer(win%a_max_h, ev(1:4))
-            ev(25:28) = transfer(1_c_int32_t, ev(1:4)) ! source: application
-            ! SubstructureRedirect | SubstructureNotify on the root window
-            ck = xcb_send_event(win%conn, 0_c_int8_t, win%root, &
-                int(z'00180000', c_int32_t), ev)
+            call net_state(win, 1, win%a_max_v, win%a_max_h)
         end if
         if (xcb_flush(win%conn) > 0) continue
     end subroutine win_maximize
+
+    subroutine win_set_fullscreen(win, on)
+        !! The window over the whole screen, without frame and panels, or
+        !! back to its place (EWMH _NET_WM_STATE_FULLSCREEN).
+        type(window_t), intent(inout) :: win
+        logical, intent(in) :: on
+        integer(c_int32_t), target :: states(1)
+        type(xcb_cookie_t) :: ck
+        if (.not. win%visible) then
+            states = [win%a_fullscreen]
+            ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_net_state, 4_c_int32_t, &
+                32_c_int8_t, merge(1_c_int32_t, 0_c_int32_t, on), c_loc(states))
+        else
+            call net_state(win, merge(1, 0, on), win%a_fullscreen, 0_c_int32_t)
+        end if
+        if (xcb_flush(win%conn) > 0) continue
+    end subroutine win_set_fullscreen
+
+    subroutine net_state(win, action, first, second)
+        !! A request to the window manager to remove (action 0) or add (1)
+        !! up to two states of the shown window.
+        type(window_t), intent(inout) :: win
+        integer, intent(in) :: action
+        integer(c_int32_t), intent(in) :: first, second
+        integer(c_int8_t) :: ev(32)
+        type(xcb_cookie_t) :: ck
+        ev = 0
+        ev(1) = 33 ! ClientMessage
+        ev(2) = 32 ! format
+        ev(5:8) = transfer(win%id, ev(1:4))
+        ev(9:12) = transfer(win%a_net_state, ev(1:4))
+        ev(13:16) = transfer(int(action, c_int32_t), ev(1:4))
+        ev(17:20) = transfer(first, ev(1:4))
+        ev(21:24) = transfer(second, ev(1:4))
+        ev(25:28) = transfer(1_c_int32_t, ev(1:4)) ! source: application
+        ! SubstructureRedirect | SubstructureNotify on the root window
+        ck = xcb_send_event(win%conn, 0_c_int8_t, win%root, int(z'00180000', c_int32_t), ev)
+    end subroutine net_state
 
     subroutine win_flush(win)
         type(window_t), intent(inout) :: win
