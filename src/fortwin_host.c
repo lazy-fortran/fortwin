@@ -20,6 +20,8 @@ typedef struct {
     unsigned char *pixels; int width, height;
     wchar_t high;
     int cursor;
+    /* the frame's style and place before full screen, or style 0 */
+    LONG_PTR windowed_style; WINDOWPLACEMENT windowed;
 } fw_window;
 static HCURSOR win32_cursor(int kind) {
     LPCWSTR id;
@@ -172,6 +174,25 @@ void fw_title(void *p,const char *text) {wchar_t *s=wide(text);if(s){SetWindowTe
 void fw_size(void *p,int width,int height) {RECT r={0,0,width,height};AdjustWindowRect(&r,WS_OVERLAPPEDWINDOW,FALSE);SetWindowPos(((fw_window*)p)->window,NULL,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER);}
 void fw_visible(void *p,int visible) {ShowWindow(((fw_window*)p)->window,visible?SW_SHOW:SW_HIDE);}
 void fw_maximize(void *p) {ShowWindow(((fw_window*)p)->window,SW_MAXIMIZE);}
+/* Full screen as Windows has none of its own: a frameless popup over the
+ * monitor, the frame and place restored afterwards. */
+void fw_fullscreen(void *p,int on) {
+    fw_window *w=p; HWND h=w->window;
+    if(on && !w->windowed_style) {
+        MONITORINFO mi={sizeof mi};
+        w->windowed.length=sizeof w->windowed;
+        if(!GetWindowPlacement(h,&w->windowed)||!GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&mi))return;
+        w->windowed_style=GetWindowLongPtrW(h,GWL_STYLE);
+        SetWindowLongPtrW(h,GWL_STYLE,(w->windowed_style&~WS_OVERLAPPEDWINDOW)|WS_POPUP);
+        SetWindowPos(h,HWND_TOP,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right-mi.rcMonitor.left,
+            mi.rcMonitor.bottom-mi.rcMonitor.top,SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
+    } else if(!on && w->windowed_style) {
+        SetWindowLongPtrW(h,GWL_STYLE,w->windowed_style);
+        SetWindowPlacement(h,&w->windowed);
+        SetWindowPos(h,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
+        w->windowed_style=0;
+    }
+}
 void fw_cursor(void *p,int kind) {
     fw_window *w=p; if(!w)return;
     if(kind<0||kind>6)kind=0;
@@ -624,6 +645,12 @@ void fw_title(void *p,const char *s){V1(((fw_window*)p)->window,"setTitle:",stri
 void fw_size(void *p,int width,int height){fw_window *w=p;double scale=D0(w->window,"backingScaleFactor");((void(*)(id,sel_t,size_t2))message)(w->window,S("setContentSize:"),(size_t2){width/scale,height/scale});}
 void fw_visible(void *p,int visible){fw_window *w=p;if(visible){V1(w->window,"makeKeyAndOrderFront:",NULL);B1(app,"activateIgnoringOtherApps:",1);}else V1(w->window,"orderOut:",NULL);}
 void fw_maximize(void *p){V1(((fw_window*)p)->window,"zoom:",NULL);}
+/* macOS full screen in its own space; toggleFullScreen: only toggles, so
+ * the style mask's full-screen bit (1<<14) says whether it is needed. */
+void fw_fullscreen(void *p,int on){
+    fw_window *w=p;int is=(L0(w->window,"styleMask")&(1ul<<14))!=0;
+    if(is!=(on!=0))V1(w->window,"toggleFullScreen:",NULL);
+}
 void fw_cursor(void *p,int kind){
     fw_window *w=p;if(!w)return;
     if(kind<0||kind>6)kind=0;

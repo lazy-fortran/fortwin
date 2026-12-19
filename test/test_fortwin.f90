@@ -9,7 +9,9 @@ program test_fortwin
     !! window was hidden is not tiled over a resized or maximized window.
     use iso_c_binding, only: c_int, c_char, c_null_char, c_int8_t, c_int32_t
     use fortwin
-    use fortwin_xcb, only: xcb_send_event, xcb_cookie_t, xcb_destroy_window
+    use fortwin_xcb, only: xcb_send_event, xcb_cookie_t, xcb_destroy_window, xcb_get_property, &
+        xcb_get_property_reply, c_free
+    use iso_c_binding, only: c_ptr, c_null_ptr, c_associated, c_f_pointer
     use fortwin_keys, only: compose_dead, WIN_KEY_SPACE
     use clip_texts, only: sample
     implicit none
@@ -93,6 +95,7 @@ program test_fortwin
     call check_pixels(display)
     call check_frame_not_tiled(display)
     call check_destroyed_window()
+    call check_fullscreen_state()
 
     call win_close(a)
     call win_close(b)
@@ -191,6 +194,37 @@ contains
         call check(.not. c%mapped, "destroyed window is unmapped")
         call win_close(c)
     end subroutine check_destroyed_window
+
+    subroutine check_fullscreen_state()
+        !! Full screen asked for before the window is shown: its
+        !! _NET_WM_STATE names _NET_WM_STATE_FULLSCREEN for the window
+        !! manager, and no longer once it is turned off again.
+        type(window_t) :: c
+        call check(win_open(c, "fortwin full screen", 40, 40, visible=.false.), "full-screen window opens")
+        call win_set_fullscreen(c, .true.)
+        call check(all(net_state(c) == [c%a_fullscreen]), "full screen in the window's state")
+        call win_set_fullscreen(c, .false.)
+        call check(size(net_state(c)) == 0, "and out of it again")
+        call win_close(c)
+    end subroutine check_fullscreen_state
+
+    function net_state(w) result(atoms)
+        !! The atoms of the window's _NET_WM_STATE.
+        type(window_t), intent(inout) :: w
+        integer(c_int32_t), allocatable :: atoms(:)
+        type(c_ptr) :: reply
+        integer(c_int8_t), pointer :: r(:)
+        integer :: n
+        allocate (atoms(0))
+        reply = xcb_get_property_reply(w%conn, xcb_get_property(w%conn, 0_c_int8_t, w%id, w%a_net_state, &
+            4_c_int32_t, 0_c_int32_t, 64_c_int32_t), c_null_ptr)
+        if (.not. c_associated(reply)) return
+        call c_f_pointer(reply, r, [32])
+        n = transfer(r(17:20), 0_c_int32_t)
+        call c_f_pointer(reply, r, [32 + 4 * n])
+        atoms = transfer(r(33:32 + 4 * n), atoms, n)
+        call c_free(reply)
+    end function net_state
 
     subroutine check_pixels(display)
         use iso_fortran_env, only: int8
