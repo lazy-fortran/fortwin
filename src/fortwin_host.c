@@ -169,6 +169,7 @@ void fw_wait(void *p,int ms) {
     MsgWaitForMultipleObjectsEx(1,&wake_event,ms<0?INFINITE:(DWORD)ms,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
 }
 void *fw_handle(void *p) {return p ? ((fw_window*)p)->window : NULL;}
+void *fw_metal_layer(void *p) {(void)p;return NULL;}
 void fw_wake(void) {if(wake_event)SetEvent(wake_event);}
 void fw_title(void *p,const char *text) {wchar_t *s=wide(text);if(s){SetWindowTextW(((fw_window*)p)->window,s);free(s);}}
 void fw_size(void *p,int width,int height) {RECT r={0,0,width,height};AdjustWindowRect(&r,WS_OVERLAPPEDWINDOW,FALSE);SetWindowPos(((fw_window*)p)->window,NULL,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER);}
@@ -266,7 +267,7 @@ int fw_pop_open_file(char *out,int capacity) {
     return (int)n;
 }
 typedef struct fw_window {
-    id window, view, delegate;
+    id window, view, delegate, metal;
     char *menu_spec;
     fw_event_t events[2048]; int head,tail;
     int cursor, inside;
@@ -292,6 +293,38 @@ static void apply_cursor(int kind) {
 }
 static fw_window *windows;
 void *fw_handle(void *p) {return p ? ((fw_window*)p)->window : NULL;}
+/* A view under the application's own views whose layer is a CAMetalLayer
+ * for the GPU to draw the window into; it leaves the pointer to the view
+ * under it and is see-through where nothing is drawn. */
+static rect_t bounds(id o, const char *sel);
+static id metal_backing(id self,sel_t sel){(void)self;(void)sel;return M0(get_class("CAMetalLayer"),"layer");}
+static id metal_hit(id self,sel_t sel,point_t p){(void)self;(void)sel;(void)p;return NULL;}
+void *fw_metal_layer(void *p) {
+    fw_window *w=p;if(!w)return NULL;
+    if(!w->metal) {
+        static id cls;
+        if(!get_class("CAMetalLayer"))return NULL;
+        if(!cls) {
+            id (*allocate)(id,const char*,size_t)=dlsym(RTLD_DEFAULT,"objc_allocateClassPair");
+            void (*register_class)(id)=dlsym(RTLD_DEFAULT,"objc_registerClassPair");
+            signed char (*add)(id,sel_t,void*,const char*)=dlsym(RTLD_DEFAULT,"class_addMethod");
+            cls=allocate(get_class("NSView"),"FortwinMetalView",0);
+            add(cls,S("makeBackingLayer"),(void*)metal_backing,"@@:");
+            add(cls,S("hitTest:"),(void*)metal_hit,"@@:{CGPoint=dd}");
+            register_class(cls);
+        }
+        rect_t r=bounds(w->view,"bounds");
+        w->metal=((id(*)(id,sel_t,rect_t))message)(M0(cls,"alloc"),S("initWithFrame:"),r);
+        if(!w->metal)return NULL;
+        B1(w->metal,"setWantsLayer:",1);
+        ((void(*)(id,sel_t,unsigned long))message)(w->metal,S("setAutoresizingMask:"),18ul);
+        ((void(*)(id,sel_t,id,long,id))message)(w->view,S("addSubview:positioned:relativeTo:"),w->metal,-1,NULL);
+        id layer=M0(w->metal,"layer");
+        B1(layer,"setOpaque:",0);
+        ((void(*)(id,sel_t,double))message)(layer,S("setContentsScale:"),D0(w->window,"backingScaleFactor"));
+    }
+    return M0(w->metal,"layer");
+}
 static id held_event;
 static id string(const char *s) {return M1(get_class("NSString"),"stringWithUTF8String:",(id)s);}
 void fw_wake(void);
