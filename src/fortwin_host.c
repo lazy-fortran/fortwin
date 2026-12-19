@@ -245,6 +245,7 @@ static void *message;
 #define B0(o,s) ((signed char(*)(id,sel_t))message)(o,S(s))
 #define B1(o,s,a) ((void(*)(id,sel_t,signed char))message)(o,S(s),a)
 #define L0(o,s) ((unsigned long(*)(id,sel_t))message)(o,S(s))
+#define B1R(o,s,a) ((signed char(*)(id,sel_t,id))message)(o,S(s),a)
 #define D0(o,s) ((double(*)(id,sel_t))message)(o,S(s))
 static id app, mode, delegate_class, app_delegate_class, app_delegate;
 static char *open_files[64];
@@ -494,6 +495,26 @@ static void pump(id ev) {
     rect_t r=bounds(w->view,"bounds");double scale=D0(w->window,"backingScaleFactor");
     int in_view=(pt.x>=0.0 && pt.y>=0.0 && pt.x<=r.size.width && pt.y<=r.size.height);
     e.x=(float)(pt.x*scale);e.y=(float)((r.size.height-pt.y)*scale);
+    /* Controls the application placed in the content view (native views)
+     * take the pointer over them, and the keys while one of them edits. */
+    if(type<=7||type==22||type==25||type==26||type==27) {
+        id frame=M0(w->view,"superview");
+        id hit=frame?((id(*)(id,sel_t,point_t))message)(frame,S("hitTest:"),pt):NULL;
+        if(hit && hit!=w->view && B1R(hit,"isDescendantOf:",w->view)) {
+            if((type==1||type==3) && !B0(w->window,"isKeyWindow"))
+                V1(w->window,"makeKeyAndOrderFront:",NULL);
+            if(w->inside && type==5){w->inside=0;e.kind=11;push(w,e);}
+            V1(app,"sendEvent:",ev);return;
+        }
+    }
+    if(type==10||type==11) {
+        id responder=M0(w->window,"firstResponder");
+        unsigned short code=(unsigned short)L0(ev,"keyCode");
+        if(responder && responder!=w->view && responder!=w->window &&
+           B1R(responder,"isKindOfClass:",get_class("NSText")) && code!=53 && !(e.mods&8)) {
+            V1(app,"sendEvent:",ev);return;
+        }
+    }
     if(type==1||type==2||type==3||type==4||type==25||type==26) {
         if(pt.y>r.size.height){V1(app,"sendEvent:",ev);return;}
         if(in_view){if(!w->inside){w->inside=1;apply_cursor(w->cursor);}}
