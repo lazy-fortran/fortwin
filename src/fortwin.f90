@@ -95,6 +95,8 @@ module fortwin
         ! events read ahead and kept for the caller
         type(win_event_t), allocatable :: pending(:)
         integer :: npending = 0
+        ! The connection to the X server broke; its close was reported.
+        logical :: lost = .false.
         integer(c_int) :: xfd = -1
     end type window_t
 
@@ -469,6 +471,17 @@ contains
         type(win_event_t), intent(out) :: ev
         type(c_ptr) :: p
         got = .false.
+        ! The X server went away (it ended, or the connection broke): the
+        ! window is closed, once; else the application would draw forever.
+        if (.not. win%lost .and. c_associated(win%conn)) then
+            if (xcb_connection_has_error(win%conn) /= 0) then
+                win%lost = .true.
+                ev = win_event_t(kind=WIN_EV_CLOSE)
+                got = .true.
+                return
+            end if
+        end if
+        if (win%lost) return
         do
             if (win%npending > 0) then
                 ev = win%pending(1)
@@ -493,7 +506,10 @@ contains
         integer(c_int) :: ms, n
         integer(int8), target :: drain(64)
         type(c_ptr) :: p
-        if (win%npending > 0) return
+        if (win%npending > 0 .or. win%lost) return
+        if (c_associated(win%conn)) then
+            if (xcb_connection_has_error(win%conn) /= 0) return
+        end if
         ! Events already read by xcb must not wait for the socket.
         p = xcb_poll_for_event(win%conn)
         if (c_associated(p)) then
