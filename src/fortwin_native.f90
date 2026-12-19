@@ -16,7 +16,7 @@ module fortwin_native
     public :: WIN_CURSOR_DEFAULT, WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, &
         WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
 
-    public :: win_present_pixels, win_native_handle
+    public :: win_present_pixels, win_native_handle, win_metal_layer
     integer, parameter, public :: native_host_abi = 1
     integer, parameter :: WIN_EV_NONE = 0, WIN_EV_CLOSE = 1, WIN_EV_RESIZE = 2, &
         WIN_EV_EXPOSE = 3, WIN_EV_MOTION = 4, WIN_EV_BUTTON_DOWN = 5, WIN_EV_BUTTON_UP = 6, &
@@ -57,6 +57,10 @@ module fortwin_native
     end type
     interface
         type(c_ptr) function fw_handle(p) bind(C)
+            import c_ptr
+            type(c_ptr), value :: p
+        end function
+        type(c_ptr) function fw_metal_layer(p) bind(C)
             import c_ptr
             type(c_ptr), value :: p
         end function
@@ -168,6 +172,13 @@ contains
         type(c_ptr) :: handle
         handle = fw_handle(win%conn)
     end function win_native_handle
+    function win_metal_layer(win) result(layer)
+        !! A CAMetalLayer the GPU draws the window into (macOS), under the
+        !! window's own views; null elsewhere.
+        type(window_t), intent(in) :: win
+        type(c_ptr) :: layer
+        layer = fw_metal_layer(win%conn)
+    end function win_metal_layer
     logical function win_open(win, title, width, height, visible, class) result(ok)
         type(window_t), intent(out) :: win
         character(*), intent(in) :: title

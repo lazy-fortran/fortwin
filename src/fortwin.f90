@@ -22,7 +22,7 @@ module fortwin
         win_maximize, win_set_fullscreen, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
-        win_pop_open_file, win_set_menu, win_clipboard_html
+        win_pop_open_file, win_set_menu, win_clipboard_html, win_metal_layer
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH, &
@@ -146,6 +146,13 @@ contains
         type(c_ptr) :: handle
         handle = c_null_ptr
     end function win_native_handle
+
+    function win_metal_layer(win) result(layer)
+        !! None on X11, where the GPU draws through xcb (see the macOS host).
+        type(window_t), intent(in) :: win
+        type(c_ptr) :: layer
+        layer = c_null_ptr
+    end function win_metal_layer
 
     ! --- opening ---------------------------------------------------------------
 
