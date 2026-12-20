@@ -22,7 +22,7 @@ module fortwin
         win_maximize, win_set_fullscreen, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
-        win_pop_open_file, win_set_menu, win_clipboard_html, win_metal_layer
+        win_pop_open_file, win_set_menu, win_clipboard_html, win_metal_layer, win_uri_paths
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH, &
@@ -82,6 +82,9 @@ module fortwin
         integer(c_int32_t) :: a_protocols = 0, a_delete = 0, a_clipboard = 0, a_primary = 1, &
             a_targets = 0, a_utf8 = 0, a_text = 0, a_incr = 0, a_property = 0, a_net_name = 0, &
             a_net_state = 0, a_max_h = 0, a_max_v = 0, a_timestamp = 0, a_fullscreen = 0
+        ! drag and drop (XDND): its messages, selection, type and action
+        integer(c_int32_t) :: a_dnd_aware = 0, a_dnd_enter = 0, a_dnd_position = 0, a_dnd_status = 0, &
+            a_dnd_drop = 0, a_dnd_finished = 0, a_dnd_selection = 0, a_uri_list = 0, a_dnd_copy = 0
         type(selection_t) :: clipboard, primary
         ! keyboard
         integer :: min_keycode = 8, max_keycode = 255, per_keycode = 0
@@ -112,6 +115,12 @@ module fortwin
             integer(c_int), value :: width, height, depth, background
         end subroutine
     end interface
+
+    ! files dropped on the windows, for win_pop_open_file
+    type, public :: dropped_t
+        character(len=:), allocatable :: path
+    end type dropped_t
+    type(dropped_t), allocatable, save :: drops(:)
 
 contains
     subroutine win_present_pixels(win, pixels)
@@ -215,6 +224,19 @@ contains
         win%a_timestamp = atom(win, "TIMESTAMP")
         atoms(1) = win%a_delete
         ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_protocols, 4_c_int32_t, &
+            32_c_int8_t, 1_c_int32_t, c_loc(atoms))
+        ! files dropped on the window come as XDND, version 5
+        win%a_dnd_aware = atom(win, "XdndAware")
+        win%a_dnd_enter = atom(win, "XdndEnter")
+        win%a_dnd_position = atom(win, "XdndPosition")
+        win%a_dnd_status = atom(win, "XdndStatus")
+        win%a_dnd_drop = atom(win, "XdndDrop")
+        win%a_dnd_finished = atom(win, "XdndFinished")
+        win%a_dnd_selection = atom(win, "XdndSelection")
+        win%a_uri_list = atom(win, "text/uri-list")
+        win%a_dnd_copy = atom(win, "XdndActionCopy")
+        atoms(1) = 5
+        ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_dnd_aware, 4_c_int32_t, &
             32_c_int8_t, 1_c_int32_t, c_loc(atoms))
         pid(1) = getpid_c()
         ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, atom(win, "_NET_WM_PID"), &
@@ -681,6 +703,12 @@ contains
             if (transfer(b(13:16), 0_c_int32_t) == win%a_delete) then
                 ev%kind = WIN_EV_CLOSE
                 call push(win, ev)
+            else if (transfer(b(9:12), 0_c_int32_t) == win%a_dnd_position) then
+                ! a drag over the window: files are taken, as copies
+                call dnd_reply(win, transfer(b(13:16), 0_c_int32_t), win%a_dnd_status, 1_c_int32_t, &
+                    win%a_dnd_copy, .true.)
+            else if (transfer(b(9:12), 0_c_int32_t) == win%a_dnd_drop) then
+                call dnd_drop(win, transfer(b(13:16), 0_c_int32_t), transfer(b(21:24), 0_c_int32_t))
             end if
         case (34) ! MappingNotify
             call load_keymap(win)
@@ -1177,6 +1205,116 @@ contains
         end do
     end function request
 
+    subroutine dnd_reply(win, source, kind, accept, action, status)
+        !! XdndStatus (status) or XdndFinished to the drag's source window.
+        type(window_t), intent(inout) :: win
+        integer(c_int32_t), intent(in) :: source, kind, accept, action
+        logical, intent(in) :: status
+        integer(c_int8_t), target :: ev(32)
+        type(xcb_cookie_t) :: ck
+        ev = 0
+        ev(1) = 33
+        ev(2) = 32
+        ev(5:8) = transfer(source, ev(1:4))
+        ev(9:12) = transfer(kind, ev(1:4))
+        ev(13:16) = transfer(win%id, ev(1:4))
+        ev(17:20) = transfer(accept, ev(1:4))
+        if (status) then
+            ev(29:32) = transfer(action, ev(1:4))
+        else
+            ev(21:24) = transfer(action, ev(1:4))
+        end if
+        ck = xcb_send_event(win%conn, 0_c_int8_t, source, 0_c_int32_t, ev)
+        if (xcb_flush(win%conn) > 0) continue
+    end subroutine dnd_reply
+
+    subroutine dnd_drop(win, source, time)
+        !! The files of a drop, read as text/uri-list, queued for
+        !! win_pop_open_file; the source told the drop is done.
+        type(window_t), intent(inout) :: win
+        integer(c_int32_t), intent(in) :: source, time
+        character(len=:), allocatable :: list
+        type(dropped_t), allocatable :: paths(:)
+        integer :: a
+        integer(c_int32_t) :: was
+        was = win%last_time
+        if (time /= 0) win%last_time = time
+        list = request(win, win%a_dnd_selection, win%a_uri_list)
+        win%last_time = was
+        call dnd_reply(win, source, win%a_dnd_finished, merge(1_c_int32_t, 0_c_int32_t, len(list) > 0), &
+            win%a_dnd_copy, .false.)
+        paths = win_uri_paths(list)
+        do a = 1, size(paths)
+            call queue_drop(paths(a)%path)
+        end do
+    end subroutine dnd_drop
+
+    function win_uri_paths(list) result(paths)
+        !! The local files of a text/uri-list: file:// lines, their host left
+        !! out and their %XX escapes undone; comments and other schemes skipped.
+        character(*), intent(in) :: list
+        type(dropped_t), allocatable :: paths(:), grown(:)
+        character(len=:), allocatable :: line
+        integer :: a, b
+        allocate (paths(0))
+        a = 1
+        do while (a <= len(list))
+            b = index(list(a:), achar(10))
+            if (b == 0) then
+                line = list(a:)
+                a = len(list) + 1
+            else
+                line = list(a:a + b - 2)
+                a = a + b
+            end if
+            if (len(line) > 0) then
+                if (line(len(line):len(line)) == achar(13)) line = line(1:len(line) - 1)
+            end if
+            if (len(line) < 8) cycle
+            if (line(1:7) /= "file://") cycle
+            line = line(8:)
+            if (line(1:1) /= "/") then
+                if (index(line, "/") == 0) cycle
+                line = line(index(line, "/"):)
+            end if
+            allocate (grown(size(paths) + 1))
+            grown(1:size(paths)) = paths
+            grown(size(grown))%path = unescape(line)
+            call move_alloc(grown, paths)
+        end do
+    end function win_uri_paths
+
+    function unescape(s) result(t)
+        !! %XX escapes of a URI as their bytes.
+        character(*), intent(in) :: s
+        character(len=:), allocatable :: t
+        integer :: k, code, ios
+        t = ""
+        k = 1
+        do while (k <= len(s))
+            if (s(k:k) == "%" .and. k + 2 <= len(s)) then
+                read (s(k + 1:k + 2), '(z2)', iostat=ios) code
+                if (ios == 0) then
+                    t = t // achar(code)
+                    k = k + 3
+                    cycle
+                end if
+            end if
+            t = t // s(k:k)
+            k = k + 1
+        end do
+    end function unescape
+
+    subroutine queue_drop(path)
+        character(*), intent(in) :: path
+        type(dropped_t), allocatable :: grown(:)
+        if (.not. allocated(drops)) allocate (drops(0))
+        allocate (grown(size(drops) + 1))
+        grown(1:size(drops)) = drops
+        grown(size(drops) + 1)%path = path
+        call move_alloc(grown, drops)
+    end subroutine queue_drop
+
     function take_property(win, incr) result(text)
         !! Our selection property's value, deleted after reading; incr tells
         !! that the owner announced an incremental transfer instead.
@@ -1278,8 +1416,13 @@ contains
     end function utf8
 
     function win_pop_open_file() result(path)
+        !! A file dropped on a window, the oldest first ("" none).
         character(len=:), allocatable :: path
         path = ""
+        if (.not. allocated(drops)) return
+        if (size(drops) == 0) return
+        path = drops(1)%path
+        drops = drops(2:)
     end function win_pop_open_file
 
     logical function win_set_menu(win, spec) result(native)
