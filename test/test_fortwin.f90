@@ -31,6 +31,16 @@ program test_fortwin
 
     failures = 0
     checked = 0
+    ! a file manager's drop: two files, an escaped space, a host, a comment
+    block
+        type(dropped_t), allocatable :: paths(:)
+        paths = win_uri_paths("# from the file manager" // achar(13) // achar(10) // &
+            "file:///home/me/Report%20one.docx" // achar(13) // achar(10) // &
+            "file://host/tmp/deck.pptx" // achar(13) // achar(10) // "https://example.org/x" // achar(10))
+        call check(size(paths) == 2, "two files of a dropped uri-list")
+        if (size(paths) == 2) call check(paths(1)%path == "/home/me/Report one.docx" .and. &
+            paths(2)%path == "/tmp/deck.pptx", "their paths unescaped and without the host")
+    end block
     call get_environment_variable("FORTWIN_TEST_DISPLAY", given, n)
     own_server = n == 0
     if (own_server) then

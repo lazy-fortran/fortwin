@@ -14,6 +14,16 @@ typedef struct {
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
+/* files dropped on a window, for fw_pop_open_file */
+static char *dropped[64];
+static int dropped_head, dropped_tail;
+static void push_dropped(const char *path) {
+    if(!path || !*path)return;
+    int next=(dropped_tail+1)%64;if(next==dropped_head)return;
+    char *copy=_strdup(path);if(!copy)return;
+    dropped[dropped_tail]=copy;dropped_tail=next;
+}
 typedef struct {
     HWND window;
     fw_event_t events[2048]; int head, tail;
@@ -128,6 +138,15 @@ static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM a, LPARAM b) {
         e.kind=10; WideCharToMultiByte(CP_UTF8,0,chars,-1,e.text,sizeof e.text,NULL,NULL);
         break;
     }
+    case WM_DROPFILES: {
+        HDROP drop=(HDROP)a; UINT n=DragQueryFileW(drop,0xFFFFFFFF,NULL,0);
+        for(UINT k=0;k<n;k++) {
+            wchar_t name[4096]; char utf8[4*4096];
+            if(!DragQueryFileW(drop,k,name,4096)) continue;
+            if(WideCharToMultiByte(CP_UTF8,0,name,-1,utf8,(int)sizeof utf8,NULL,NULL)>0) push_dropped(utf8);
+        }
+        DragFinish(drop); return 0;
+    }
     case WM_SETFOCUS: e.kind=12; break;
     case WM_KILLFOCUS: e.kind=13; break;
     case WM_SETCURSOR:
@@ -148,6 +167,7 @@ void *fw_open(const char *title, int width, int height) {
     HWND hwnd=CreateWindowExW(0,L"Fortwin",name,WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,
         r.right-r.left,r.bottom-r.top,NULL,NULL,c.hInstance,w); free(name);
     if(!hwnd) {free(w);return NULL;}
+    DragAcceptFiles(hwnd,TRUE); /* files dropped from Explorer */
     if(!wake_event) wake_event=CreateEventW(NULL,FALSE,FALSE,NULL);
     return w;
 }
@@ -371,6 +391,22 @@ static unsigned long app_should_terminate(id self,sel_t sel,id sender) {
     for(fw_window *w=windows;w;w=w->next){fw_event_t e={0};e.kind=1;push(w,e);}
     fw_wake();
     return 0; /* NSTerminateCancel: let the application close windows cleanly */
+}
+static unsigned long drag_entered(id self,sel_t sel,id info){(void)self;(void)sel;(void)info;return 1;}
+static signed char drag_performed(id self,sel_t sel,id info) {
+    (void)self;(void)sel;
+    id board=M0(info,"draggingPasteboard");
+    id classes=M1(get_class("NSArray"),"arrayWithObject:",get_class("NSURL"));
+    id urls=((id(*)(id,sel_t,id,id))message)(board,S("readObjectsForClasses:options:"),classes,NULL);
+    unsigned long n=urls?L0(urls,"count"):0;
+    for(unsigned long k=0;k<n;k++) {
+        id url=((id(*)(id,sel_t,unsigned long))message)(urls,S("objectAtIndex:"),k);
+        id path=M0(url,"path");
+        const char *s=path?(const char*)M0(path,"UTF8String"):NULL;
+        if(s)push_open_file(s);
+    }
+    if(n)fw_wake();
+    return n>0;
 }
 static signed char app_open_file(id self,sel_t sel,id sender,id filename) {
     (void)self;(void)sel;(void)sender;
@@ -614,6 +650,9 @@ void *fw_open(const char *title,int width,int height) {
         add(delegate_class,S("windowDidResize:"),(void*)resized,"v@:@");
         add(delegate_class,S("windowDidChangeBackingProperties:"),(void*)resized,"v@:@");
         add(delegate_class,S("windowDidBecomeKey:"),(void*)became_key,"v@:@");
+        /* files dragged from the Finder: the window passes its drags to us */
+        add(delegate_class,S("draggingEntered:"),(void*)drag_entered,"Q@:@");
+        add(delegate_class,S("performDragOperation:"),(void*)drag_performed,"c@:@");
         register_class(delegate_class);
         id target_class=allocate(get_class("NSObject"),"FortwinMenuTarget",0);
         add(target_class,S("fortwinMenu:"),(void*)menu_chosen,"v@:@");
@@ -654,6 +693,7 @@ void *fw_open(const char *title,int width,int height) {
         ((point_t(*)(id,sel_t,point_t))message)(w->window,S("cascadeTopLeftFromPoint:"),pt);
     }
     w->delegate=M0(delegate_class,"new");V1(w->window,"setDelegate:",w->delegate);
+    V1(w->window,"registerForDraggedTypes:",M1(get_class("NSArray"),"arrayWithObject:",string("public.file-url")));
     w->next=windows;windows=w;V0(pool,"drain");return w;
 }
 void fw_close(void *p) {
@@ -765,7 +805,13 @@ int fw_menu(void *p, const char *spec) {(void)p;(void)spec;return 0;}
 void fw_clipboard_set_html(const char *text, const char *html) {(void)html; fw_clipboard_set(text);}
 int fw_clipboard_get_html(char *text, int capacity) {(void)text;(void)capacity;return 0;}
 int fw_pop_open_file(char *out, int capacity) {
-    (void)out; (void)capacity; return 0;
+    if(dropped_head==dropped_tail)return 0;
+    char *s=dropped[dropped_head];dropped[dropped_head]=NULL;dropped_head=(dropped_head+1)%64;
+    size_t n=strlen(s);
+    if(capacity>(int)n)memcpy(out,s,n+1);
+    else if(capacity>0){memcpy(out,s,(size_t)capacity-1);out[capacity-1]=0;}
+    free(s);
+    return (int)n;
 }
 #endif
 #if defined(_WIN32) || defined(__APPLE__)
