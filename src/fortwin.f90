@@ -1,5 +1,4 @@
 module fortwin
-    use fortwin_native, only: native_host_abi
 #if defined(_WIN32) || defined(__APPLE__)
     use fortwin_native
     implicit none
@@ -10,7 +9,7 @@ module fortwin
     !! wheel, clipboard and primary selection (owner and requester, incremental
     !! transfers), title, size, maximisation, full screen, visibility, display scale, and a
     !! wait that other threads can end through a pipe.
-    use iso_fortran_env, only: int8, int16, int32, int64
+    use iso_fortran_env, only: int8, int64
     use fortwin_xcb
     use fortwin_xkb
     use fortwin_keys, only: keysym_to_ucs, compose_dead, dead_alone, is_dead_key, WIN_KEY_NONE, &
