@@ -317,7 +317,7 @@ contains
         allocate(buf(n + 1))
         n = fw_clipboard_get_html(buf, n + 1)
         if (n <= 0) return
-        allocate(character(len=n) :: text)
+        text = repeat(" ", n)
         do k = 1, n
             text(k:k) = buf(k)
         end do

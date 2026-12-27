@@ -21,6 +21,12 @@ program test_native
     previous = win_clipboard_get(w)
     call win_clipboard_set(w, "Photo äöü - 測試")
     if (win_clipboard_get(w) /= "Photo äöü - 測試") error stop "Unicode clipboard"
+    call win_clipboard_set(w, "Photo", html="<b>Photo äöü</b>")
+#ifdef __APPLE__
+    if (win_clipboard_html(w) /= "<b>Photo äöü</b>") error stop "HTML clipboard"
+#else
+    if (win_clipboard_html(w) /= "") error stop "HTML clipboard"
+#endif
     call win_clipboard_set(w, previous)
     call win_set_title(w, "Fortwin native resized")
     call win_set_cursor(w, WIN_CURSOR_TEXT)
