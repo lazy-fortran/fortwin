@@ -1,4 +1,41 @@
 program test_native
+#ifdef FORTWIN_FORTOS
+    use iso_c_binding, only: c_int
+    use iso_fortran_env, only: int8
+    use fortwin_screen
+    use fortwin_wire, only: message_t
+    implicit none
+    integer :: w, h
+    integer(int8), allocatable :: pixels(:,:,:)
+    type(message_t) :: event
+    integer :: areas(4,2)
+    logical :: got, moved, clicked
+    if (.not. screen_open(w, h)) stop 1
+    allocate (pixels(4, w, h))
+    pixels(1,:,:) = 37
+    pixels(2,:,:) = 123
+    pixels(3,:,:) = 79
+    pixels(4,:,:) = -1
+    pixels(1,w/2+1:,:) = 92
+    pixels(2,w/2+1:,:) = 41
+    pixels(3,w/2+1:,:) = 107
+    areas(:,1) = [0, 0, w/2, h]
+    areas(:,2) = [w/2, 0, w-w/2, h]
+    call screen_present(pixels, areas)
+    moved = .false.
+    clicked = .false.
+    do
+        if (screen_wait(2000_c_int, -1_c_int)) stop 3
+        call screen_next(event, got)
+        if (.not. got) exit
+        if (event%verb == 'pointer') moved = all(event%n(1:2) == [w/2+30, h/2+7])
+        if (event%verb == 'down') clicked = all(event%n(1:3) == [1, w/2+30, h/2+7])
+        if (event%verb == 'code' .and. all(event%n(1:2) == [103, 1])) exit
+    end do
+    call screen_close()
+    if (.not. got .or. .not. moved .or. .not. clicked) stop 2
+    print '(a)', 'FortWin screen, pointer, click and key OK'
+#else
     use iso_c_binding, only: c_int8_t, c_associated
     use fortwin
 #if defined(_WIN32) || defined(__APPLE__)
@@ -56,5 +93,6 @@ program test_native
 #else
     implicit none
     print '(a)', "Native host test applies to Windows and macOS"
+#endif
 #endif
 end program
