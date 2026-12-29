@@ -1,0 +1,174 @@
+#if !defined(_WIN32) && !defined(__APPLE__)
+program test_desk
+    !! A window inside a desktop: this program plays the desktop in a thread of
+    !! its own and looks at what the window sends and reports.
+    use iso_c_binding, only: c_ptr, c_null_ptr, c_int, c_char, c_null_char
+    use iso_fortran_env, only: int8, int64
+    use fortstd_status, only: status_t
+    use fortstd_network
+    use fortstd_parallel, only: background_t, background_start, background_wait
+    use fortstd_system, only: file_read_all, folder_create_temporary, folder_remove_tree
+    use fortwin
+    use fortwin_keys, only: WIN_KEY_LEFT
+    use fortwin_wire
+    implicit none
+    interface
+        integer(c_int) function setenv(name, value, overwrite) bind(C, name="setenv")
+            import :: c_int, c_char
+            character(kind=c_char), intent(in) :: name(*), value(*)
+            integer(c_int), value :: overwrite
+        end function
+    end interface
+    type(listener_t), save :: listener
+    type(background_t) :: desktop
+    type(status_t) :: status
+    type(window_t) :: win
+    type(win_event_t) :: ev
+    character(len=:), allocatable, save :: folder, seen
+    integer(int8) :: pixels(4, 3, 2)
+    integer, save :: failures = 0
+    integer :: k
+
+    call split_messages()
+    call folder_create_temporary("fortwin", folder, status)
+    call check(status%ok(), "folder")
+    call network_listen_local(listener, folder // "/desk", status)
+    call check(status%ok(), "the desktop listens")
+    if (setenv("FORTDESK" // c_null_char, folder // "/desk" // c_null_char, 1_c_int) /= 0) error stop
+    call background_start(desktop, play_desktop, c_null_ptr)
+
+    call check(win_open(win, "First title", 3, 2), "the window opens")
+    call check(win%scale == 1.5, "it has the scale of the desktop")
+    call expect(WIN_EV_RESIZE)
+    call check(win%width == 640 .and. win%height == 480, "it gets the size the desktop chose")
+    call expect(WIN_EV_BUTTON_DOWN)
+    call check(ev%button == 3 .and. ev%x == 11.0 .and. ev%y == 12.0, "a click with its place")
+    call expect(WIN_EV_WHEEL)
+    call check(ev%wheel_x == 0.0 .and. ev%wheel_y == -1.0, "the wheel towards the user")
+    call expect(WIN_EV_KEY_DOWN)
+    call check(ev%key == WIN_KEY_LEFT .and. ev%mods == WIN_MOD_CTRL .and. ev%repeat, "a named key")
+    call expect(WIN_EV_TEXT)
+    call check(ev%text == "ü", "a typed letter")
+
+    ! The desktop gives the first frame back only after the fourth was asked for
+    do k = 1, 4
+        pixels = int(k, int8)
+        call win_present_pixels(win, pixels)
+    end do
+    call win_clipboard_set(win, "two" // achar(10) // "lines")
+    call check(win_clipboard_get(win) == "of the desktop", "the clipboard comes from the desktop")
+    call expect(WIN_EV_CLOSE)
+    call win_close(win)
+    call background_wait(desktop)
+    call check(index(seen, "[open 3 2 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
+        "[frame 1 3 2]=4[copy 1 two" // achar(10) // "lines][paste 1]") == 1, "all requests in their order: " // seen)
+    call network_close(listener, status)
+    call folder_remove_tree(folder, status)
+    if (failures > 0) error stop 1
+    print '(a)', "ok"
+
+contains
+
+    subroutine check(is_right, what)
+        logical, intent(in) :: is_right
+        character(*), intent(in) :: what
+        if (is_right) return
+        failures = failures + 1
+        print '(a)', "failed: " // what
+    end subroutine check
+
+    subroutine expect(kind)
+        !! The next event of this kind. Others in between are of no interest.
+        integer, intent(in) :: kind
+        integer :: turns
+        do turns = 1, 100
+            do while (win_next_event(win, ev))
+                if (ev%kind == kind) return
+            end do
+            call win_wait(win, 0.1)
+        end do
+        failures = failures + 1
+        print '(a, i0)', "failed: no event of kind ", kind
+    end subroutine expect
+
+    subroutine split_messages()
+        !! Messages that arrive in pieces, one behind the other or wrong.
+        character(len=:), allocatable :: all, buffer
+        type(message_t) :: m
+        logical :: got, broken
+        integer :: k, n
+        all = wire_message("title", text="a b" // achar(10) // "c") // wire_message("size", [7, -8])
+        buffer = ""
+        n = 0
+        do k = 1, len(all)
+            buffer = buffer // all(k:k)
+            call wire_take(buffer, m, got, broken)
+            call check(.not. broken, "a whole message is not broken")
+            if (.not. got) cycle
+            n = n + 1
+            if (n == 1) call check(m%verb == "title" .and. m%text == "a b" // achar(10) // "c", "text")
+            if (n == 2) call check(m%verb == "size" .and. m%n(1) == 7 .and. m%n(2) == -8, "numbers")
+        end do
+        call check(n == 2 .and. len(buffer) == 0, "two messages and nothing left")
+        buffer = "size 1 2 3 4 5 6 -1" // achar(10)
+        call wire_take(buffer, m, got, broken)
+        call check(broken .and. .not. got, "a negative length is broken")
+        buffer = repeat("x", 200)
+        call wire_take(buffer, m, got, broken)
+        call check(broken, "a line without an end is broken")
+    end subroutine split_messages
+
+    subroutine play_desktop(context)
+        type(c_ptr), intent(in) :: context
+        type(connection_t) :: c
+        type(status_t) :: s
+        type(message_t) :: m
+        character(len=:), allocatable :: buffer, part, content
+        character(len=40) :: line
+        logical :: got, broken
+        integer :: frames
+        seen = ""
+        buffer = ""
+        frames = 0
+        call network_accept(c, listener, s, limit=5000000000_int64)
+        do while (s%ok())
+            call wire_take(buffer, m, got, broken)
+            if (.not. got) then
+                call network_receive(c, part, s, limit=5000000000_int64)
+                if (len(part) == 0) exit
+                buffer = buffer // part
+                cycle
+            end if
+            select case (m%verb)
+            case ("open", "copy", "paste", "show", "frame")
+                write (line, '(i0, 1x, i0, 1x, i0)') m%n(:3)
+                if (m%verb == "open") line = line(:index(line, " 0"))
+                if (m%verb == "show" .or. m%verb == "copy" .or. m%verb == "paste") line = line(:1)
+                part = "[" // trim(m%verb) // " " // trim(line)
+                if (m%verb == "open" .or. m%verb == "copy") part = part // " " // m%text
+                seen = seen // part // "]"
+            end select
+            select case (m%verb)
+            case ("open")
+                call network_send(c, wire_message("welcome", [5, 150]) // wire_message("size", [640, 480]) // &
+                    wire_message("down", [3, 11, 12, 0]) // wire_message("wheel", [1, 2, 0, 0, -100]) // &
+                    wire_message("key", [WIN_KEY_LEFT, 0, WIN_MOD_CTRL, 1]) // &
+                    wire_message("key", [0, 252, 0, 0], "ü"), s)
+            case ("frame")
+                frames = frames + 1
+                call file_read_all(folder // "/desk-5-" // achar(48 + m%n(1)), content, s)
+                seen = seen // "=" // achar(48 + iachar(content(1:1)))
+                call check(content == repeat(content(1:1), 24), "a whole frame")
+                if (frames == 3) call network_send(c, wire_message("taken", [1]), s)
+            case ("paste")
+                call network_send(c, wire_message("clipboard", [1], "of the desktop") // &
+                    wire_message("close"), s)
+            end select
+        end do
+        call network_close(c, s)
+    end subroutine play_desktop
+end program test_desk
+#else
+program test_desk
+end program test_desk
+#endif

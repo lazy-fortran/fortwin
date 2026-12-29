@@ -1,0 +1,260 @@
+module fortwin_desk
+    !! Windows inside a desktop that shows them (fortdesk), instead of an X
+    !! server: a local connection for each window, named by the environment
+    !! variable FORTDESK, and three files with its last frames.
+    use iso_c_binding, only: c_loc
+    use iso_fortran_env, only: int8, int64
+    use fortstd_status, only: status_t
+    use fortstd_network, only: connection_t, network_connect_local, network_send, network_close
+    use fortstd_program, only: queue_t, event_t, queue_open, queue_read, queue_wait, queue_wake, &
+        queue_remove, EVENT_NONE, EVENT_DATA, EVENT_CLOSED
+    use fortstd_system, only: file_t, file_open, file_close, file_write_from, file_remove, &
+        OPEN_WRITE, CREATE_OR_EMPTY
+    use fortwin_wire, only: message_t, wire_message, wire_take
+    implicit none
+    private
+    public :: desk_is_there, desk_open, desk_close, desk_tell, desk_next, desk_wait, desk_wake, &
+        desk_present, desk_paste
+
+    integer, parameter :: MOST_WINDOWS = 32, FRAMES = 3
+    integer(int64), parameter :: SECOND = 1000000000_int64
+
+    type :: client_t
+        logical :: used = .false., lost = .false.
+        integer :: id = 0
+        type(connection_t) :: connection
+        character(len=:), allocatable :: arrived
+        type(message_t), allocatable :: kept(:)     ! came while something else was waited for
+        logical :: lent(FRAMES) = .false.           ! the desktop still reads this frame
+    end type client_t
+
+    type(client_t), save, target :: clients(MOST_WINDOWS)
+    type(queue_t), save :: queue
+    logical, save :: is_open = .false.
+
+contains
+
+    function socket() result(name)
+        character(len=:), allocatable :: name
+        integer :: n, stat
+        call get_environment_variable("FORTDESK", length=n, status=stat)
+        if (stat /= 0) n = 0
+        allocate (character(len=n) :: name)
+        if (n > 0) call get_environment_variable("FORTDESK", name)
+    end function socket
+
+    logical function desk_is_there()
+        desk_is_there = len(socket()) > 0
+    end function desk_is_there
+
+    subroutine desk_open(k, title, width, height, scale)
+        !! k is the number of the window, 0 if the desktop does not answer.
+        integer, intent(out) :: k
+        character(*), intent(in) :: title
+        integer, intent(in) :: width, height
+        real, intent(out) :: scale
+        type(status_t) :: status
+        type(message_t) :: m
+        logical :: got
+        integer :: j
+        k = 0
+        scale = 1.0
+        do j = MOST_WINDOWS, 1, -1
+            if (.not. clients(j)%used) k = j
+        end do
+        if (k == 0) return
+        if (.not. is_open) call queue_open(queue, status)
+        if (.not. is_open) is_open = status%ok()
+        clients(k) = client_t()
+        associate (c => clients(k))
+            c%arrived = ""
+            allocate (c%kept(0))
+            call network_connect_local(c%connection, socket(), status, limit=5 * SECOND)
+            if (status%ok()) then
+                c%used = .true.
+                call queue_read(queue, c%connection, k, status)
+                call desk_tell(k, "open", [width, height], title)
+                call await(k, "welcome", m, got)
+                if (got) then
+                    c%id = m%n(1)
+                    scale = real(max(25, m%n(2))) / 100.0
+                    return
+                end if
+            end if
+        end associate
+        call desk_close(k)
+        k = 0
+    end subroutine desk_open
+
+    subroutine desk_close(k)
+        integer, intent(in) :: k
+        type(status_t) :: ignored
+        integer :: j
+        if (.not. clients(k)%used) return
+        call queue_remove(queue, k)
+        call network_close(clients(k)%connection, ignored)
+        do j = 1, FRAMES
+            if (clients(k)%id > 0) call file_remove(frame_name(clients(k)%id, j), ignored)
+        end do
+        clients(k)%used = .false.
+    end subroutine desk_close
+
+    function frame_name(id, k) result(name)
+        integer, intent(in) :: id, k
+        character(len=:), allocatable :: name
+        character(len=40) :: tail
+        write (tail, '("-", i0, "-", i0)') id, k
+        name = socket() // trim(tail)
+    end function frame_name
+
+    subroutine desk_tell(k, verb, n, text)
+        integer, intent(in) :: k
+        character(*), intent(in) :: verb
+        integer, intent(in), optional :: n(:)
+        character(*), intent(in), optional :: text
+        type(status_t) :: status
+        if (clients(k)%lost) return
+        call network_send(clients(k)%connection, wire_message(verb, n, text), status, limit=5 * SECOND)
+        if (.not. status%ok()) clients(k)%lost = .true.
+    end subroutine desk_tell
+
+    subroutine desk_next(k, m, got, lost)
+        !! The next message without waiting. `lost`: the desktop has gone.
+        integer, intent(in) :: k
+        type(message_t), intent(out) :: m
+        logical, intent(out) :: got, lost
+        call fetch(0_int64)
+        call take_kept(k, m, got)
+        if (.not. got) call take(k, m, got)
+        lost = clients(k)%lost .and. .not. got
+    end subroutine desk_next
+
+    subroutine desk_wait(k, timeout, woken)
+        !! Until something arrives for a window, another thread calls desk_wake
+        !! or `timeout` seconds have passed (negative: no limit).
+        integer, intent(in) :: k
+        real, intent(in) :: timeout
+        logical, intent(out) :: woken
+        woken = .false.
+        if (clients(k)%lost .or. size(clients(k)%kept) > 0 .or. len(clients(k)%arrived) > 0) return
+        if (timeout < 0.0) then
+            call fetch(-1_int64, woken)
+        else
+            call fetch(int(real(timeout, kind(1d0)) * 1d9, int64), woken)
+        end if
+    end subroutine desk_wait
+
+    subroutine desk_wake()
+        type(status_t) :: ignored
+        if (is_open) call queue_wake(queue, ignored)
+    end subroutine desk_wake
+
+    subroutine fetch(limit, woken)
+        !! What has arrived for any window. limit < 0 waits as long as it takes.
+        integer(int64), intent(in) :: limit
+        logical, intent(out), optional :: woken
+        type(event_t) :: event
+        type(status_t) :: status
+        if (present(woken)) woken = .false.
+        if (limit < 0) call queue_wait(queue, event, status)
+        if (limit >= 0) call queue_wait(queue, event, status, limit)
+        do while (status%ok() .and. event%kind /= EVENT_NONE)
+            select case (event%kind)
+            case (EVENT_DATA)
+                clients(event%tag)%arrived = clients(event%tag)%arrived // event%text
+            case (EVENT_CLOSED)
+                clients(event%tag)%lost = .true.
+            case default
+                if (present(woken)) woken = .true.
+            end select
+            call queue_wait(queue, event, status, 0_int64)
+        end do
+    end subroutine fetch
+
+    subroutine take(k, m, got)
+        !! `taken` is only news for desk_present and goes no further.
+        integer, intent(in) :: k
+        type(message_t), intent(out) :: m
+        logical, intent(out) :: got
+        logical :: broken
+        do
+            call wire_take(clients(k)%arrived, m, got, broken)
+            if (broken) clients(k)%lost = .true.
+            if (.not. got) return
+            if (m%verb /= "taken") return
+            if (m%n(1) >= 1 .and. m%n(1) <= FRAMES) clients(k)%lent(m%n(1)) = .false.
+        end do
+    end subroutine take
+
+    subroutine take_kept(k, m, got)
+        integer, intent(in) :: k
+        type(message_t), intent(out) :: m
+        logical, intent(out) :: got
+        got = size(clients(k)%kept) > 0
+        if (.not. got) return
+        m = clients(k)%kept(1)
+        clients(k)%kept = clients(k)%kept(2:)
+    end subroutine take_kept
+
+    subroutine await(k, verb, m, got)
+        !! The first message with this verb. The others are kept in their order.
+        integer, intent(in) :: k
+        character(*), intent(in) :: verb
+        type(message_t), intent(out) :: m
+        logical, intent(out) :: got
+        integer :: turns
+        do turns = 1, 50
+            do
+                call take(k, m, got)
+                if (.not. got) exit
+                if (m%verb == verb) return
+                clients(k)%kept = [clients(k)%kept, m]
+            end do
+            if (clients(k)%lost) return
+            call fetch(SECOND / 10)
+        end do
+    end subroutine await
+
+    subroutine desk_present(k, pixels)
+        !! One more frame. Without a free file the desktop is slower than the
+        !! program, which then waits for it, at most a second.
+        integer, intent(in) :: k
+        integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
+        type(file_t) :: file
+        type(status_t) :: status, ignored
+        type(message_t) :: m
+        logical :: got
+        integer :: f, turns
+        do turns = 1, 10
+            call fetch(0_int64)
+            do
+                call take(k, m, got)
+                if (.not. got) exit
+                clients(k)%kept = [clients(k)%kept, m]
+            end do
+            f = findloc(clients(k)%lent, .false., dim=1)
+            if (f > 0 .or. clients(k)%lost) exit
+            call fetch(SECOND / 10)
+        end do
+        if (f == 0 .or. clients(k)%lost) return
+        call file_open(file, frame_name(clients(k)%id, f), OPEN_WRITE, status, creation=CREATE_OR_EMPTY)
+        if (.not. status%ok()) return
+        call file_write_from(file, 0_int64, c_loc(pixels), size(pixels, kind=int64), status)
+        call file_close(file, ignored)
+        if (.not. status%ok()) return
+        clients(k)%lent(f) = .true.
+        call desk_tell(k, "frame", [f, size(pixels, 2), size(pixels, 3)])
+    end subroutine desk_present
+
+    function desk_paste(k, which) result(text)
+        !! What the desktop has on the clipboard (1) or as the selection (2).
+        integer, intent(in) :: k, which
+        character(len=:), allocatable :: text
+        type(message_t) :: m
+        logical :: got
+        call desk_tell(k, "paste", [which])
+        call await(k, "clipboard", m, got)
+        text = ""
+        if (got) text = m%text
+    end function desk_paste
+end module fortwin_desk
