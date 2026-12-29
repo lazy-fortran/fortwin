@@ -28,6 +28,7 @@ program test_desk
     integer(int8) :: pixels(4, 3, 2)
     integer, save :: failures = 0
     integer :: k
+    integer(int64) :: before, after, rate
 
     call split_messages()
     call folder_create_temporary("fortwin", folder, status)
@@ -55,6 +56,10 @@ program test_desk
         pixels = int(k, int8)
         call win_present_pixels(win, pixels)
     end do
+    call system_clock(before, rate)
+    call win_wait(win, 0.3)
+    call system_clock(after)
+    call check(real(after - before) / real(rate) > 0.25, "a returned frame does not end the wait")
     call win_clipboard_set(win, "two" // achar(10) // "lines")
     call check(win_clipboard_get(win) == "of the desktop", "the clipboard comes from the desktop")
     call expect(WIN_EV_CLOSE)
@@ -159,7 +164,7 @@ contains
                 call file_read_all(folder // "/desk-5-" // achar(48 + m%n(1)), content, s)
                 seen = seen // "=" // achar(48 + iachar(content(1:1)))
                 call check(content == repeat(content(1:1), 24), "a whole frame")
-                if (frames == 3) call network_send(c, wire_message("taken", [1]), s)
+                if (frames >= 3) call network_send(c, wire_message("taken", [frames - 2]), s)
             case ("paste")
                 call network_send(c, wire_message("clipboard", [1], "of the desktop") // &
                     wire_message("close"), s)

@@ -135,13 +135,27 @@ contains
         integer, intent(in) :: k
         real, intent(in) :: timeout
         logical, intent(out) :: woken
+        type(message_t) :: m
+        integer(int64) :: now, rate, ending, rest
+        logical :: got
         woken = .false.
-        if (clients(k)%lost .or. size(clients(k)%kept) > 0 .or. len(clients(k)%arrived) > 0) return
-        if (timeout < 0.0) then
-            call fetch(-1_int64, woken)
-        else
-            call fetch(int(real(timeout, kind(1d0)) * 1d9, int64), woken)
-        end if
+        call system_clock(now, rate)
+        ending = now + int(real(max(timeout, 0.0), kind(1d0)) * real(rate, kind(1d0)), int64)
+        do
+            ! A returned frame alone is no reason to go on: the program would
+            ! draw the next one and get that back as well, without an end.
+            call take(k, m, got)
+            if (got) clients(k)%kept = [clients(k)%kept, m]
+            if (woken .or. clients(k)%lost .or. size(clients(k)%kept) > 0) return
+            if (timeout < 0.0) then
+                call fetch(-1_int64, woken)
+                cycle
+            end if
+            call system_clock(now)
+            rest = int(real(ending - now, kind(1d0)) / real(rate, kind(1d0)) * 1d9, int64)
+            if (rest <= 0) return
+            call fetch(rest, woken)
+        end do
     end subroutine desk_wait
 
     subroutine desk_wake()
