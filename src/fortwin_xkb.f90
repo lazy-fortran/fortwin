@@ -151,24 +151,17 @@ module fortwin_xkb
 
 contains
 
-    logical function xkb_load()
-        type(c_ptr), save :: lib = c_null_ptr, lib_x11 = c_null_ptr, lib_xcb_xkb = c_null_ptr
+    logical function xkb_load_base()
+        !! libxkbcommon itself, enough for a keyboard without an X server.
+        type(c_ptr), save :: lib = c_null_ptr
         logical, save :: tried = .false.
-        xkb_load = c_associated(lib_x11)
-        if (tried) return
-        tried = .true.
-        lib = dlopen("libxkbcommon.so.0" // c_null_char, 2_c_int)
-        if (.not. c_associated(lib)) return
-        lib_x11 = dlopen("libxkbcommon-x11.so.0" // c_null_char, 2_c_int)
-        if (.not. c_associated(lib_x11)) return
-        ! An XKB client no longer gets MappingNotify: layout changes come as XKB events.
-        lib_xcb_xkb = dlopen("libxcb-xkb.so.1" // c_null_char, 2_c_int)
-        if (.not. c_associated(lib_xcb_xkb)) then
-            lib_x11 = c_null_ptr
+        if (.not. tried) lib = dlopen("libxkbcommon.so.0" // c_null_char, 2_c_int)
+        xkb_load_base = c_associated(lib)
+        if (tried .or. .not. xkb_load_base) then
+            tried = .true.
             return
         end if
-        call c_f_procpointer(dlsym(lib_xcb_xkb, "xcb_xkb_select_events" // c_null_char), &
-            xcb_xkb_select_events)
+        tried = .true.
         call c_f_procpointer(dlsym(lib, "xkb_context_new" // c_null_char), xkb_context_new)
         call c_f_procpointer(dlsym(lib, "xkb_context_unref" // c_null_char), xkb_context_unref)
         call c_f_procpointer(dlsym(lib, "xkb_keymap_unref" // c_null_char), xkb_keymap_unref)
@@ -198,16 +191,52 @@ contains
             xkb_compose_state_get_status)
         call c_f_procpointer(dlsym(lib, "xkb_compose_state_get_utf8" // c_null_char), &
             xkb_compose_state_get_utf8)
+        xkb_load_base = associated(xkb_compose_state_get_utf8) .and. &
+            associated(xkb_keymap_new_from_names)
+        if (.not. xkb_load_base) lib = c_null_ptr
+    end function xkb_load_base
+
+    logical function xkb_load()
+        type(c_ptr), save :: lib_x11 = c_null_ptr, lib_xcb_xkb = c_null_ptr
+        logical, save :: tried = .false.
+        xkb_load = c_associated(lib_x11)
+        if (tried) return
+        tried = .true.
+        if (.not. xkb_load_base()) return
+        lib_x11 = dlopen("libxkbcommon-x11.so.0" // c_null_char, 2_c_int)
+        if (.not. c_associated(lib_x11)) return
+        ! An XKB client no longer gets MappingNotify: layout changes come as XKB events.
+        lib_xcb_xkb = dlopen("libxcb-xkb.so.1" // c_null_char, 2_c_int)
+        if (.not. c_associated(lib_xcb_xkb)) then
+            lib_x11 = c_null_ptr
+            return
+        end if
+        call c_f_procpointer(dlsym(lib_xcb_xkb, "xcb_xkb_select_events" // c_null_char), &
+            xcb_xkb_select_events)
         call c_f_procpointer(dlsym(lib_x11, "xkb_x11_setup_xkb_extension" // c_null_char), &
             xkb_x11_setup_xkb_extension)
         call c_f_procpointer(dlsym(lib_x11, "xkb_x11_get_core_keyboard_device_id" // c_null_char), &
             xkb_x11_get_core_keyboard_device_id)
         call c_f_procpointer(dlsym(lib_x11, "xkb_x11_keymap_new_from_device" // c_null_char), &
             xkb_x11_keymap_new_from_device)
-        xkb_load = associated(xkb_x11_keymap_new_from_device) .and. &
-            associated(xkb_compose_state_get_utf8) .and. associated(xcb_xkb_select_events)
+        xkb_load = associated(xkb_x11_keymap_new_from_device) .and. associated(xcb_xkb_select_events)
         if (.not. xkb_load) lib_x11 = c_null_ptr
     end function xkb_load
+
+    logical function xkb_open_named(k) result(ok)
+        !! A keyboard without an X server, with the layout that the environment
+        !! names (XKB_DEFAULT_LAYOUT, else US).
+        type(xkb_t), intent(inout) :: k
+        ok = .false.
+        if (.not. xkb_load_base()) return
+        k%ctx = xkb_context_new(0_c_int)
+        if (.not. c_associated(k%ctx)) return
+        call compose_open(k)
+        call us_open(k)
+        k%keymap = xkb_keymap_new_from_names(k%ctx, xkb_rule_names_t(), 0_c_int)
+        if (c_associated(k%keymap)) k%state = xkb_state_new(k%keymap)
+        ok = c_associated(k%state)
+    end function xkb_open_named
 
     logical function xkb_open(k, conn) result(ok)
         !! The keyboard of an X connection, or .false. without libxkbcommon or XKB.

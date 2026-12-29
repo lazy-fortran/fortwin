@@ -9,9 +9,16 @@ module fortwin
     !! wheel, clipboard and primary selection (owner and requester, incremental
     !! transfers), title, size, maximisation, full screen, visibility, display scale, and a
     !! wait that other threads can end through a pipe.
+    !! With the environment variable FORTDESK the window stands in that desktop
+    !! instead (fortwin_desk), and with FORTWIN=screen it is the whole screen of
+    !! a computer without a display server (fortwin_screen).
     use iso_fortran_env, only: int8, int64
     use fortwin_xcb
     use fortwin_xkb
+    use fortwin_events
+    use fortwin_wire, only: message_t
+    use fortwin_desk
+    use fortwin_screen
     use fortwin_keys, only: keysym_to_ucs, compose_dead, dead_alone, is_dead_key, WIN_KEY_NONE, &
         WIN_KEY_SPACE, named_key
     implicit none
@@ -29,32 +36,6 @@ module fortwin
     public :: WIN_MOD_SHIFT, WIN_MOD_CTRL, WIN_MOD_ALT, WIN_MOD_META
     public :: WIN_CURSOR_DEFAULT, WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, &
         WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
-
-    integer, parameter :: WIN_EV_NONE = 0, WIN_EV_CLOSE = 1, WIN_EV_RESIZE = 2, &
-        WIN_EV_EXPOSE = 3, WIN_EV_MOTION = 4, WIN_EV_BUTTON_DOWN = 5, WIN_EV_BUTTON_UP = 6, &
-        WIN_EV_WHEEL = 7, WIN_EV_KEY_DOWN = 8, WIN_EV_KEY_UP = 9, WIN_EV_TEXT = 10, &
-        WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14, &
-        WIN_EV_PINCH = 15
-    ! Never sent on X11, which has no menu bar of the system (win_set_menu).
-    integer, parameter :: WIN_EV_MENU = 16
-    integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
-    integer, parameter :: WIN_CURSOR_DEFAULT = 0, WIN_CURSOR_TEXT = 1, WIN_CURSOR_POINTER = 2, &
-        WIN_CURSOR_CROSSHAIR = 3, WIN_CURSOR_MOVE = 4, WIN_CURSOR_RESIZE_EW = 5, &
-        WIN_CURSOR_RESIZE_NS = 6
-
-    type :: win_event_t
-        integer :: kind = WIN_EV_NONE
-        real :: x = 0, y = 0 ! pointer position in pixels
-        integer :: button = 0 ! 1 left, 2 middle, 3 right
-        real :: wheel_x = 0, wheel_y = 0 ! wheel steps, y positive away from the user
-        real :: pinch = 1.0 ! multiplicative scale factor of WIN_EV_PINCH
-        integer :: key = WIN_KEY_NONE ! a named key (WIN_KEY_*) or WIN_KEY_NONE
-        integer :: codepoint = 0 ! the key's unshifted character, for shortcuts
-        integer :: mods = 0, cursor = WIN_CURSOR_DEFAULT
-        integer(c_int32_t) :: cursor_font = 0, cursors(0:6) = 0 ! WIN_MOD_* held
-        logical :: repeat = .false.
-        character(len=:), allocatable :: text ! UTF-8 of WIN_EV_TEXT
-    end type win_event_t
 
     type :: selection_t
         character(len=:), allocatable :: text
@@ -100,6 +81,9 @@ module fortwin
         ! The connection to the X server broke; its close was reported.
         logical :: lost = .false.
         integer(c_int) :: xfd = -1
+        ! Shown by fortdesk (its number there) or as the whole screen, not by an X server.
+        integer :: desk = 0
+        logical :: on_screen = .false.
     end type window_t
 
     integer(c_int), save :: wake_fds(2) = -1
@@ -126,6 +110,14 @@ contains
         type(window_t), intent(inout) :: win
         integer(int8), intent(in), contiguous :: pixels(:, :, :)
         if (size(pixels, 1) /= 4) return
+        if (win%desk > 0) then
+            call desk_present(win%desk, pixels)
+            return
+        end if
+        if (win%on_screen) then
+            call screen_present(pixels)
+            return
+        end if
         call xcb_pixels(win%conn, win%id, pixels, int(size(pixels, 2), c_int), &
             int(size(pixels, 3), c_int), int(win%depth, c_int), &
             merge(1_c_int, 0_c_int, .not. win%visible))
@@ -186,6 +178,15 @@ contains
             int(z'00008000', c_int32_t) + int(z'00020000', c_int32_t) + & ! Exposure, StructureNotify
             int(z'00200000', c_int32_t) + int(z'00400000', c_int32_t) ! FocusChange, PropertyChange
         ok = .false.
+        if (desk_is_there() .or. screen_is_asked()) then
+            call open_elsewhere(win, title, width, height, ok)
+            if (.not. ok) return
+            if (present(visible)) then
+                if (.not. visible) return
+            end if
+            call win_set_visible(win, .true.)
+            return
+        end if
         if (.not. xcb_load()) return
         win%conn = xcb_connect(c_null_ptr, nscreen)
         if (xcb_connection_has_error(win%conn) /= 0) then
@@ -252,10 +253,7 @@ contains
         win%has_xkb = xkb_open(win%xkb, win%conn)
         allocate (win%pending(16))
         win%xfd = xcb_get_file_descriptor(win%conn)
-        if (wake_fds(1) < 0) then
-            ! O_NONBLOCK | O_CLOEXEC
-            if (c_pipe2(wake_fds, int(o'2004000', c_int)) /= 0) wake_fds = -1
-        end if
+        call open_wakes()
         if (present(visible)) then
             if (visible) call win_set_visible(win, .true.)
         else
@@ -264,10 +262,47 @@ contains
         ok = xcb_flush(win%conn) > 0
     end function win_open
 
+    subroutine open_wakes()
+        if (wake_fds(1) >= 0) return
+        ! O_NONBLOCK | O_CLOEXEC
+        if (c_pipe2(wake_fds, int(o'2004000', c_int)) /= 0) wake_fds = -1
+    end subroutine open_wakes
+
+    subroutine open_elsewhere(win, title, width, height, ok)
+        !! In the desktop, else as the whole screen.
+        type(window_t), intent(inout) :: win
+        character(*), intent(in) :: title
+        integer, intent(in) :: width, height
+        logical, intent(out) :: ok
+        win%width = max(1, width)
+        win%height = max(1, height)
+        win%clipboard%text = ""
+        win%primary%text = ""
+        allocate (win%pending(16))
+        if (desk_is_there()) then
+            call desk_open(win%desk, title, win%width, win%height, win%scale)
+            ok = win%desk > 0
+            return
+        end if
+        call open_wakes()
+        win%has_xkb = xkb_open_named(win%xkb)
+        ok = win%has_xkb
+        if (ok) ok = screen_open(win%width, win%height)
+        win%on_screen = ok
+        if (.not. ok) return
+        ! As X toolkits choose it: twice as large from about 200 points per inch on
+        if (win%height >= 2000) win%scale = 2.0
+    end subroutine open_elsewhere
+
     subroutine win_close(win)
         type(window_t), intent(inout) :: win
         type(xcb_cookie_t) :: ck
         integer :: k
+        if (win%desk > 0) call desk_close(win%desk)
+        if (win%on_screen) call screen_close()
+        if (win%has_xkb .and. win%on_screen) call xkb_close(win%xkb)
+        win%desk = 0
+        win%on_screen = .false.
         if (.not. c_associated(win%conn)) return
         do k = 0, 6
             if (win%cursors(k) /= 0 .and. associated(xcb_free_cursor)) &
@@ -305,6 +340,11 @@ contains
         character(*), intent(in) :: title
         character(len=len(title)), target :: t
         type(xcb_cookie_t) :: ck
+        if (win%desk > 0) then
+            call desk_tell(win%desk, "title", text=title)
+            return
+        end if
+        if (win%on_screen) return
         t = title
         ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, 39_c_int32_t, 31_c_int32_t, &
             8_c_int8_t, int(len(t), c_int32_t), c_loc(t))
@@ -318,6 +358,11 @@ contains
         integer, intent(in) :: width, height
         integer(c_int32_t) :: values(2)
         type(xcb_cookie_t) :: ck
+        if (win%desk > 0) then
+            call desk_tell(win%desk, "size", [width, height])
+            return
+        end if
+        if (win%on_screen) return
         values = [int(max(1, width), c_int32_t), int(max(1, height), c_int32_t)]
         ! CONFIG_WINDOW_WIDTH | CONFIG_WINDOW_HEIGHT
         ck = xcb_configure_window(win%conn, win%id, int(4 + 8, c_int16_t), values)
@@ -334,6 +379,7 @@ contains
         integer(c_int32_t) :: values(1)
         integer :: c(3)
         type(xcb_cookie_t) :: ck
+        if (win%desk > 0 .or. win%on_screen) return
         c = nint(255.0 * max(0.0, min(1.0, rgb)))
         values(1) = int(c(1) * 65536 + c(2) * 256 + c(3), c_int32_t)
         win%back_pixel = values(1)
@@ -348,6 +394,12 @@ contains
         logical, intent(in) :: visible
         type(xcb_cookie_t) :: ck
         if (visible .eqv. win%visible) return
+        if (win%desk > 0 .or. win%on_screen) then
+            if (win%desk > 0) call desk_tell(win%desk, "show", [merge(1, 0, visible)])
+            win%visible = visible
+            win%mapped = visible
+            return
+        end if
         if (visible) then
             ! The window manager sizes a maximized window before mapping it.
             if (win%maximize_on_map) call restore_background(win)
@@ -367,6 +419,13 @@ contains
         integer(c_int16_t) :: glyph
         integer(c_int32_t) :: values(1)
         type(xcb_cookie_t) :: ck
+        if (win%desk > 0 .or. win%on_screen) then
+            if (kind == win%cursor) return
+            win%cursor = kind
+            if (win%desk > 0) call desk_tell(win%desk, "cursor", [kind])
+            if (win%on_screen) call screen_cursor(kind)
+            return
+        end if
         if (.not. c_associated(win%conn) .or. win%id == 0) return
         k = kind
         if (k < WIN_CURSOR_DEFAULT .or. k > WIN_CURSOR_RESIZE_NS) k = WIN_CURSOR_DEFAULT
@@ -408,6 +467,8 @@ contains
         type(window_t), intent(inout) :: win
         integer(c_int32_t), target :: states(2)
         type(xcb_cookie_t) :: ck
+        if (win%desk > 0) call desk_tell(win%desk, "maximize")
+        if (win%desk > 0 .or. win%on_screen) return
         if (.not. win%visible) then
             win%maximize_on_map = .true.
             states = [win%a_max_v, win%a_max_h]
@@ -426,6 +487,8 @@ contains
         logical, intent(in) :: on
         integer(c_int32_t), target :: states(1)
         type(xcb_cookie_t) :: ck
+        if (win%desk > 0) call desk_tell(win%desk, "fullscreen", [merge(1, 0, on)])
+        if (win%desk > 0 .or. win%on_screen) return
         if (.not. win%visible) then
             states = [win%a_fullscreen]
             ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_net_state, 4_c_int32_t, &
@@ -459,6 +522,7 @@ contains
 
     subroutine win_flush(win)
         type(window_t), intent(inout) :: win
+        if (win%desk > 0 .or. win%on_screen) return
         if (xcb_flush(win%conn) > 0) continue
     end subroutine win_flush
 
@@ -499,6 +563,8 @@ contains
         type(win_event_t), intent(out) :: ev
         type(c_ptr) :: p
         got = .false.
+        if (win%desk > 0) call hear_desk(win)
+        if (win%on_screen) call hear_screen(win)
         ! The X server went away (it ended, or the connection broke): the
         ! window is closed, once; else the application would draw forever.
         if (.not. win%lost .and. c_associated(win%conn)) then
@@ -509,7 +575,7 @@ contains
                 return
             end if
         end if
-        if (win%lost) return
+        if (win%lost .and. win%npending == 0) return
         do
             if (win%npending > 0) then
                 ev = win%pending(1)
@@ -518,12 +584,132 @@ contains
                 got = .true.
                 return
             end if
+            if (win%desk > 0 .or. win%on_screen) return
             p = xcb_poll_for_event(win%conn)
             if (.not. c_associated(p)) return
             call translate(win, p, .true.)
             call c_free(p)
         end do
     end function win_next_event
+
+    subroutine hear_desk(win)
+        !! What the desktop has sent becomes events.
+        type(window_t), intent(inout) :: win
+        type(message_t) :: m
+        type(win_event_t) :: ev
+        logical :: got, gone
+        do
+            call desk_next(win%desk, m, got, gone)
+            if (gone .and. .not. win%lost) then
+                win%lost = .true.
+                call push(win, win_event_t(kind=WIN_EV_CLOSE))
+            end if
+            if (.not. got) return
+            ev = win_event_t()
+            select case (m%verb)
+            case ("close")
+                ev%kind = WIN_EV_CLOSE
+            case ("size")
+                if (m%n(1) == win%width .and. m%n(2) == win%height) cycle
+                win%width = max(1, m%n(1))
+                win%height = max(1, m%n(2))
+                ev%kind = WIN_EV_RESIZE
+            case ("focus")
+                ev%kind = merge(WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, m%n(1) /= 0)
+            case ("leave")
+                ev%kind = WIN_EV_LEAVE
+            case ("key")
+                win%mods = m%n(3)
+                ev%kind = WIN_EV_KEY_DOWN
+                ev%key = m%n(1)
+                ev%codepoint = m%n(2)
+                ev%mods = m%n(3)
+                ev%repeat = m%n(4) /= 0
+                if (ev%key /= WIN_KEY_NONE .or. ev%codepoint /= 0) call push(win, ev)
+                if (len(m%text) == 0) cycle
+                ev = win_event_t(kind=WIN_EV_TEXT, mods=m%n(3), text=m%text)
+            case default
+                call pointer_event(win, m, ev)
+            end select
+            if (ev%kind /= WIN_EV_NONE) call push(win, ev)
+        end do
+    end subroutine hear_desk
+
+    subroutine pointer_event(win, m, ev)
+        type(window_t), intent(inout) :: win
+        type(message_t), intent(in) :: m
+        type(win_event_t), intent(out) :: ev
+        integer :: at
+        at = 1
+        select case (m%verb)
+        case ("pointer")
+            ev%kind = WIN_EV_MOTION
+        case ("down", "up")
+            ev%kind = merge(WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, m%verb == "down")
+            ev%button = m%n(1)
+            at = 2
+        case ("wheel")
+            ev%kind = WIN_EV_WHEEL
+            ev%wheel_x = real(m%n(4)) / 100.0
+            ev%wheel_y = real(m%n(5)) / 100.0
+        case default
+            return
+        end select
+        ev%x = real(m%n(at))
+        ev%y = real(m%n(at + 1))
+        if (win%desk > 0) win%mods = m%n(at + 2)
+        ev%mods = win%mods
+    end subroutine pointer_event
+
+    subroutine hear_screen(win)
+        !! What /dev/input has sent becomes events. Key codes of Linux are those
+        !! of X less 8.
+        type(window_t), intent(inout) :: win
+        type(message_t) :: m
+        type(win_event_t) :: ev
+        logical :: got
+        do
+            call screen_next(m, got)
+            if (.not. got) return
+            if (m%verb == "code") then
+                call hold_modifier(win, m%n(1), m%n(2))
+                if (m%n(2) == 0) call key_release(win, m%n(1) + 8)
+                if (m%n(2) /= 0) call key_press(win, m%n(1) + 8, held_state(win), m%n(2) == 2)
+                cycle
+            end if
+            call pointer_event(win, m, ev)
+            if (ev%kind /= WIN_EV_NONE) call push(win, ev)
+        end do
+    end subroutine hear_screen
+
+    subroutine hold_modifier(win, code, state)
+        !! `down` of the keys 0 to 7 is free, as X counts them from 8 on: 1 is
+        !! Caps Lock and 2 Num Lock, which stay on until the next press.
+        type(window_t), intent(inout) :: win
+        integer, intent(in) :: code, state
+        integer, parameter :: CAPS = 58, NUM = 69
+        if (code < 0 .or. code > 247) return
+        if (code == CAPS .and. state == 1) win%down(1) = .not. win%down(1)
+        if (code == NUM .and. state == 1) win%down(2) = .not. win%down(2)
+        win%down(code + 8) = state /= 0
+        call set_mods(win, held_state(win))
+    end subroutine hold_modifier
+
+    integer function held_state(win) result(state)
+        !! The modifier bits of X: Shift 1, Lock 2, Control 4, Alt 8, Num Lock 16,
+        !! Meta 64, AltGr 128.
+        type(window_t), intent(in) :: win
+        state = 0
+        associate (d => win%down)
+            if (d(42 + 8) .or. d(54 + 8)) state = state + 1
+            if (d(1)) state = state + 2
+            if (d(29 + 8) .or. d(97 + 8)) state = state + 4
+            if (d(56 + 8)) state = state + 8
+            if (d(2)) state = state + 16
+            if (d(125 + 8) .or. d(126 + 8)) state = state + 64
+            if (d(100 + 8)) state = state + 128
+        end associate
+    end function held_state
 
     subroutine win_wait(win, timeout)
         !! Block until an X event arrives, another thread calls win_wake, or
@@ -532,9 +718,20 @@ contains
         real, intent(in) :: timeout
         type(pollfd_t) :: fds(2)
         integer(c_int) :: ms, n
-        integer(int8), target :: drain(64)
+        logical :: woken
         type(c_ptr) :: p
         if (win%npending > 0 .or. win%lost) return
+        if (win%desk > 0) then
+            call desk_wait(win%desk, timeout, woken)
+            if (woken) call push(win, win_event_t(kind=WIN_EV_WAKE))
+            return
+        end if
+        ms = -1
+        if (timeout >= 0.0) ms = int(timeout * 1000.0, c_int)
+        if (win%on_screen) then
+            if (screen_wait(ms, wake_fds(1))) call drain_wakes(win)
+            return
+        end if
         if (c_associated(win%conn)) then
             if (xcb_connection_has_error(win%conn) /= 0) return
         end if
@@ -548,21 +745,24 @@ contains
         if (xcb_flush(win%conn) > 0) continue
         fds(1) = pollfd_t(win%xfd, 1_c_short, 0_c_short) ! POLLIN
         fds(2) = pollfd_t(wake_fds(1), 1_c_short, 0_c_short)
-        ms = -1
-        if (timeout >= 0.0) ms = int(timeout * 1000.0, c_int)
         n = c_poll(fds, int(merge(2, 1, wake_fds(1) >= 0), c_long), ms)
         if (n > 0 .and. wake_fds(1) >= 0) then
-            if (iand(int(fds(2)%revents), 1) /= 0) then
-                do while (c_read(wake_fds(1), c_loc(drain), 64_c_size_t) > 0)
-                end do
-                call push(win, win_event_t(kind=WIN_EV_WAKE))
-            end if
+            if (iand(int(fds(2)%revents), 1) /= 0) call drain_wakes(win)
         end if
     end subroutine win_wait
+
+    subroutine drain_wakes(win)
+        type(window_t), intent(inout) :: win
+        integer(int8), target :: drain(64)
+        do while (c_read(wake_fds(1), c_loc(drain), 64_c_size_t) > 0)
+        end do
+        call push(win, win_event_t(kind=WIN_EV_WAKE))
+    end subroutine drain_wakes
 
     subroutine win_wake() bind(C)
         !! Ends a win_wait from any thread.
         integer(int8), target, save :: one(1) = 1
+        call desk_wake()
         if (wake_fds(2) >= 0) then
             if (c_write(wake_fds(2), c_loc(one), 1_c_size_t) < 0) continue
         end if
@@ -988,6 +1188,11 @@ contains
         type(window_t), intent(inout) :: win
         character(*), intent(in) :: text
         character(*), intent(in), optional :: html
+        if (win%desk > 0 .or. win%on_screen) then
+            if (win%desk > 0) call desk_tell(win%desk, "copy", [1], text)
+            win%clipboard%text = text
+            return
+        end if
         call own(win, win%a_clipboard, text)
         win%clipboard%html = ""
         if (present(html)) win%clipboard%html = html
@@ -997,6 +1202,8 @@ contains
         !! The clipboard's content as HTML, "" when it holds none.
         type(window_t), intent(inout) :: win
         character(len=:), allocatable :: html
+        html = ""
+        if (win%desk > 0 .or. win%on_screen) return
         if (win%clipboard%owned) then
             html = ""
             if (allocated(win%clipboard%html)) html = win%clipboard%html
@@ -1046,13 +1253,22 @@ contains
     subroutine win_primary_set(win, text)
         type(window_t), intent(inout) :: win
         character(*), intent(in) :: text
+        if (win%desk > 0 .or. win%on_screen) then
+            if (win%desk > 0) call desk_tell(win%desk, "copy", [2], text)
+            win%primary%text = text
+            return
+        end if
         call own(win, win%a_primary, text)
     end subroutine win_primary_set
 
     function win_clipboard_get(win) result(text)
         type(window_t), intent(inout) :: win
         character(len=:), allocatable :: text
-        if (win%clipboard%owned) then
+        if (win%desk > 0) then
+            text = desk_paste(win%desk, 1)
+            return
+        end if
+        if (win%clipboard%owned .or. win%on_screen) then
             text = win%clipboard%text
         else
             text = request(win, win%a_clipboard, win%a_utf8)
@@ -1062,7 +1278,11 @@ contains
     function win_primary_get(win) result(text)
         type(window_t), intent(inout) :: win
         character(len=:), allocatable :: text
-        if (win%primary%owned) then
+        if (win%desk > 0) then
+            text = desk_paste(win%desk, 2)
+            return
+        end if
+        if (win%primary%owned .or. win%on_screen) then
             text = win%primary%text
         else
             text = request(win, win%a_primary, win%a_utf8)
