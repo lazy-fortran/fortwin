@@ -1,16 +1,17 @@
 module fortwin_screen
-    !! The whole screen as one window, without a display server: frames go to
-    !! /dev/fb0, keys and the pointer come from /dev/input. Used only if the
-    !! environment variable FORTWIN is `screen`, since it takes the screen from
-    !! everybody else.
-    !! Sources: linux/input.h and Documentation/fb of Linux for the formats.
+    !! The whole screen as one window. FortOS supplies screen and input through
+    !! operations 46 to 48. On Linux, FORTWIN=screen selects /dev/fb0 and /dev/input.
     use iso_c_binding
     use iso_fortran_env, only: int8, int16, int32, int64
+#ifdef FORTWIN_FORTOS
+    use fortstd_system, only: time_sleep, time_steady
+#else
     use fortstd_status, only: status_t
     use fortstd_system, only: file_t, file_open, file_close, file_write_from, &
         folder_list, OPEN_READ, OPEN_WRITE
     use fortstd_string, only: string_list_t
     use fortwin_xcb, only: pollfd_t, c_poll, c_read
+#endif
     use fortwin_events, only: WIN_CURSOR_TEXT, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
     use fortwin_wire, only: message_t
     implicit none
@@ -18,14 +19,32 @@ module fortwin_screen
     public :: screen_is_asked, screen_open, screen_close, screen_next, screen_wait, &
         screen_present, screen_cursor
 
-    integer, parameter :: MOST_DEVICES = 16, POINTER_WIDTH = 12, POINTER_HEIGHT = 18
+    integer, parameter :: POINTER_WIDTH = 12, POINTER_HEIGHT = 18
+#ifdef FORTWIN_FORTOS
+    integer(int64), parameter :: MOUSE_EVENT = 2_int64**48, TICK = 10000000_int64
+    integer, parameter :: EXTENDED_KEYS(71:93) = [102, 103, 104, 0, 105, 0, 106, 0, 107, 108, 109, 110, 111, &
+        0, 0, 0, 0, 0, 0, 0, 125, 126, 127]
+    logical, save :: extended = .false., pressed(127) = .false.
+    integer, save :: buttons = 0
+
+    interface
+        subroutine fortrt_system_call(number, a, b, c, d, e, f, result)
+            import :: int64
+            integer(int64), intent(in) :: number, a, b, c, d, e, f
+            integer(int64), intent(out) :: result
+        end subroutine fortrt_system_call
+    end interface
+#else
+    integer, parameter :: MOST_DEVICES = 16
     integer, parameter :: EV_KEY = 1, EV_REL = 2, REL_X = 0, REL_Y = 1, REL_WHEEL = 8, &
         REL_HWHEEL = 6, BTN_LEFT = 272, BTN_RIGHT = 273, BTN_MIDDLE = 274
     ! struct input_event on 64-bit systems: two times of 8 bytes, then type, code and value
     integer, parameter :: EVENT_BYTES = 24
 
     type(file_t), save :: screen, devices(MOST_DEVICES)
-    integer, save :: ndevices = 0, width = 0, height = 0, stride = 0
+    integer, save :: ndevices = 0
+#endif
+    integer, save :: width = 0, height = 0, stride = 0
     integer(int32), allocatable, target, save :: shown(:, :)    ! as in the memory of the screen, with pointer
     integer(int32), allocatable, save :: frame(:, :)            ! the last frame without it
     logical, allocatable, save :: is_old(:)     ! lines that the screen does not show yet
@@ -52,14 +71,33 @@ module fortwin_screen
 contains
 
     logical function screen_is_asked()
+#ifdef FORTWIN_FORTOS
+        screen_is_asked = .true.
+#else
         character(len=16) :: v
         integer :: stat
         call get_environment_variable("FORTWIN", v, status=stat)
         screen_is_asked = stat == 0 .and. v == "screen"
+#endif
     end function screen_is_asked
 
     logical function screen_open(w, h) result(ok)
         integer, intent(out) :: w, h
+#ifdef FORTWIN_FORTOS
+        integer(int64) :: dimensions
+        ok = .false.
+        w = 0
+        h = 0
+        if (allocated(shown)) return
+        call screen_control(1_int64, dimensions)
+        if (dimensions == 0) return
+        w = int(ibits(dimensions, 0, 16))
+        h = int(ibits(dimensions, 16, 16))
+        stride = 4 * int(ibits(dimensions, 32, 32))
+        extended = .false.
+        pressed = .false.
+        buttons = 0
+#else
         type(status_t) :: status
         integer :: bits
         character(*), parameter :: ABOUT = "/sys/class/graphics/fb0/"
@@ -74,6 +112,8 @@ contains
         if (w <= 0 .or. h <= 0 .or. bits /= 32 .or. stride < 4 * w) return
         call file_open(screen, "/dev/fb0", OPEN_WRITE, status)
         if (.not. status%ok()) return
+        call open_devices()
+#endif
         width = w
         height = h
         allocate (shown(w, h), source=-1_int32)
@@ -83,10 +123,11 @@ contains
         shown_at = -1
         px = w / 2
         py = h / 2
-        call open_devices()
+        has_pointer = .false.
         ok = .true.
     end function screen_open
 
+#ifndef FORTWIN_FORTOS
     subroutine numbers(name, a, b)
         character(*), intent(in) :: name
         integer, intent(out) :: a
@@ -118,7 +159,12 @@ contains
         end do
     end subroutine open_devices
 
+#endif
     subroutine screen_close()
+#ifdef FORTWIN_FORTOS
+        integer(int64) :: ignored
+        if (allocated(shown)) call screen_control(0_int64, ignored)
+#else
         type(status_t) :: ignored
         integer :: k
         call file_close(screen, ignored)
@@ -126,6 +172,7 @@ contains
             call file_close(devices(k), ignored)
         end do
         ndevices = 0
+#endif
         if (allocated(shown)) deallocate (shown, frame, arrived, is_old)
     end subroutine screen_close
 
@@ -137,6 +184,9 @@ contains
         !! `up B X Y`, `wheel X Y 0 DX DY`.
         type(message_t), intent(out) :: m
         logical, intent(out) :: got
+#ifdef FORTWIN_FORTOS
+        if (size(arrived) == 0) call read_fortos_input()
+#else
         type(pollfd_t) :: fds(MOST_DEVICES)
         integer :: k
         if (size(arrived) == 0) then
@@ -149,12 +199,99 @@ contains
                 end if
             end if
         end if
+#endif
         got = size(arrived) > 0
         if (.not. got) return
         m = arrived(1)
         arrived = arrived(2:)
     end subroutine screen_next
 
+#ifdef FORTWIN_FORTOS
+    subroutine screen_control(action, result)
+        integer(int64), intent(in) :: action
+        integer(int64), intent(out) :: result
+        call fortrt_system_call(46_int64, 2_int64, action, 0_int64, 0_int64, 0_int64, 0_int64, result)
+    end subroutine screen_control
+
+    logical function screen_wait(ms, wake_fd) result(woken)
+        integer(c_int), intent(in) :: ms, wake_fd
+        integer(int64) :: deadline, remaining
+        woken = .false.
+        deadline = time_steady() + int(ms, int64)*1000000_int64
+        do while (size(arrived) == 0)
+            call read_fortos_input()
+            if (size(arrived) > 0) return
+            remaining = TICK
+            if (ms >= 0) remaining = min(TICK, deadline - time_steady())
+            if (remaining <= 0) return
+            call time_sleep(remaining)
+        end do
+    end function screen_wait
+
+    subroutine read_fortos_input()
+        integer(int64) :: event
+        integer :: i
+        do i = 1, 64
+            call fortrt_system_call(48_int64, 1_int64, 0_int64, 0_int64, 0_int64, 0_int64, 0_int64, event)
+            if (event < 0) return
+            if (event >= MOUSE_EVENT) then
+                call read_movement(event)
+            else
+                call read_key(int(event))
+            end if
+        end do
+    end subroutine read_fortos_input
+
+    subroutine read_key(event)
+        integer, intent(in) :: event
+        integer :: key, code, value
+        logical :: was_extended
+        was_extended = extended
+        extended = event == 224
+        if (event >= 224) return
+        key = iand(event, 127)
+        code = key
+        if (was_extended) then
+            code = 0
+            select case (key)
+            case (28:29)
+                code = key + 68
+            case (53)
+                code = 98
+            case (55:56)
+                code = key + 44
+            case (71:93)
+                code = EXTENDED_KEYS(key)
+            end select
+        end if
+        if (code == 0) return
+        value = 0
+        if (event < 128) value = merge(2, 1, pressed(code))
+        pressed(code) = event < 128
+        call add("code", [code, value])
+    end subroutine read_key
+
+    subroutine read_movement(event)
+        integer(int64), intent(in) :: event
+        integer, parameter :: button_number(0:2) = [1, 3, 2]
+        integer :: dx, dy, wheel, next, i
+        dy = int(ibits(event, 0, 16)) - 32768
+        dx = int(ibits(event, 16, 16)) - 32768
+        next = int(ibits(event, 32, 3))
+        wheel = int(ibits(event, 40, 8)) - 128
+        px = max(0, min(width - 1, px + dx))
+        py = max(0, min(height - 1, py + dy))
+        if (dx /= 0 .or. dy /= 0) call add("pointer", [px, py])
+        if (wheel /= 0) call add("wheel", [px, py, 0, 0, 100*wheel])
+        do i = 0, 2
+            if (btest(ieor(next, buttons), i)) &
+                call add(merge("down", "up  ", btest(next, i)), [button_number(i), px, py])
+        end do
+        buttons = next
+        has_pointer = .true.
+        call show()
+    end subroutine read_movement
+#else
     subroutine list_devices(fds)
         type(pollfd_t), intent(out) :: fds(:)
         integer :: k
@@ -222,6 +359,7 @@ contains
         call show()
     end subroutine read_device
 
+#endif
     subroutine add(verb, n)
         character(*), intent(in) :: verb
         integer, intent(in) :: n(:)
@@ -319,16 +457,30 @@ contains
 
     subroutine send(first, last)
         integer, intent(in) :: first, last
-        type(status_t) :: ignored
         integer :: y
         if (stride == 4 * width) then
-            call file_write_from(screen, int(first - 1, int64) * stride, c_loc(shown(1, first)), &
-                int(last - first + 1, int64) * stride, ignored)
+            call write_pixels(first, int(last - first + 1, int64) * stride)
             return
         end if
         do y = first, last
-            call file_write_from(screen, int(y - 1, int64) * stride, c_loc(shown(1, y)), &
-                4_int64 * width, ignored)
+            call write_pixels(y, 4_int64 * width)
         end do
     end subroutine send
+    subroutine write_pixels(row, bytes)
+        integer, intent(in) :: row
+        integer(int64), intent(in) :: bytes
+        integer(int64) :: offset
+#ifdef FORTWIN_FORTOS
+        integer(int64) :: ignored
+#else
+        type(status_t) :: ignored
+#endif
+        offset = int(row - 1, int64)*stride
+#ifdef FORTWIN_FORTOS
+        call fortrt_system_call(47_int64, 2_int64, transfer(c_loc(shown(1, row)), 0_int64), &
+            offset, bytes, 0_int64, 0_int64, ignored)
+#else
+        call file_write_from(screen, offset, c_loc(shown(1, row)), bytes, ignored)
+#endif
+    end subroutine write_pixels
 end module fortwin_screen
