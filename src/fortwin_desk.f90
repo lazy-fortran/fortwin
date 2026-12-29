@@ -10,7 +10,7 @@ module fortwin_desk
         queue_remove, EVENT_NONE, EVENT_DATA, EVENT_CLOSED
     use fortstd_system, only: file_t, file_open, file_close, file_write_from, file_remove, &
         OPEN_WRITE, CREATE_OR_EMPTY, CREATE_IF_MISSING
-    use fortwin_wire, only: message_t, wire_message, wire_take
+    use fortwin_wire, only: message_t, wire_message, wire_take, WIRE_VERSION
     implicit none
     private
     public :: desk_is_there, desk_open, desk_close, desk_tell, desk_next, desk_wait, desk_wake, &
@@ -76,9 +76,9 @@ contains
             if (status%ok()) then
                 c%used = .true.
                 call queue_read(queue, c%connection, k, status)
-                call desk_tell(k, "open", [width, height], title)
+                call desk_tell(k, "open", [width, height, WIRE_VERSION], title)
                 call await(k, "welcome", m, got)
-                if (got) then
+                if (got .and. m%n(3) >= 0 .and. m%n(3) <= WIRE_VERSION) then
                     c%id = m%n(1)
                     scale = real(max(25, m%n(2))) / 100.0
                     return

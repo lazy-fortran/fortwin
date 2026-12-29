@@ -4,7 +4,7 @@ module fortwin_wire
     !! verb, six numbers and the length of the bytes that follow the line.
     !!
     !! From the window:
-    !!   open W H, text: title     the first message
+    !!   open W H VERSION, text: title     the first message
     !!   title                     text: title
     !!   size W H                  a size it wants
     !!   show N, maximize, fullscreen N, cursor KIND
@@ -13,16 +13,18 @@ module fortwin_wire
     !!                             from FIRST (0: the top one) differ from the last frame, N = 0: all may
     !!   copy N, paste N           sets or asks for the clipboard (N = 1) or the selection (2)
     !! From the desktop:
-    !!   welcome ID SCALE          SCALE in percent
+    !!   welcome ID SCALE VERSION  SCALE in percent
     !!   size W H, taken K, focus N, close, leave
     !!   pointer X Y MODS, down B X Y MODS, up B X Y MODS
     !!   wheel X Y MODS DX DY      in hundredths of a step
     !!   key KEY CODEPOINT MODS REPEAT, text: what it types
     !!   clipboard N, text         the answer to paste
+    !! Version 0 is the original unversioned exchange. Version 1 has the same messages.
     implicit none
     private
     public :: message_t, wire_message, wire_take
 
+    integer, parameter, public :: WIRE_VERSION = 1
     integer, parameter :: MOST = 64 * 1024 * 1024, LONGEST_LINE = 160
 
     type :: message_t

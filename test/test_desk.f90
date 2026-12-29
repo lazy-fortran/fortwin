@@ -71,7 +71,7 @@ program test_desk
     call expect(WIN_EV_CLOSE)
     call win_close(win)
     call background_wait(desktop)
-    call check(index(seen, "[open 3 2 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
+    call check(index(seen, "[open 3 2 1 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
         "[frame 1 3 2]=4[frame 2 3 2]=445 1 1[frame 3 3 2]=465 0 1[copy 1 two" // achar(10) // "lines][paste 1]") == 1, "all requests in their order: " // seen)
     call network_close(listener, status)
     call folder_remove_tree(folder, status)
@@ -153,7 +153,6 @@ contains
             select case (m%verb)
             case ("open", "copy", "paste", "show", "frame")
                 write (line, '(i0, 1x, i0, 1x, i0)') m%n(:3)
-                if (m%verb == "open") line = line(:index(line, " 0"))
                 if (m%verb == "show" .or. m%verb == "copy" .or. m%verb == "paste") line = line(:1)
                 part = "[" // trim(m%verb) // " " // trim(line)
                 if (m%verb == "open" .or. m%verb == "copy") part = part // " " // m%text
@@ -161,7 +160,7 @@ contains
             end select
             select case (m%verb)
             case ("open")
-                call network_send(c, wire_message("welcome", [5, 150]) // wire_message("size", [640, 480]) // &
+                call network_send(c, wire_message("welcome", [5, 150, 1]) // wire_message("size", [640, 480]) // &
                     wire_message("down", [3, 11, 12, 0]) // wire_message("wheel", [1, 2, 0, 0, -100]) // &
                     wire_message("key", [WIN_KEY_LEFT, 0, WIN_MOD_CTRL, 1]) // &
                     wire_message("key", [0, 252, 0, 0], "ü"), s)
