@@ -30,7 +30,7 @@ program test_desk
     integer :: k
 
     call split_messages()
-    call folder_create_temporary(folder, status)
+    call folder_create_temporary("fortwin", folder, status)
     call check(status%ok(), "folder")
     call network_listen_local(listener, folder // "/desk", status)
     call check(status%ok(), "the desktop listens")
@@ -58,10 +58,10 @@ program test_desk
     call win_clipboard_set(win, "two" // achar(10) // "lines")
     call check(win_clipboard_get(win) == "of the desktop", "the clipboard comes from the desktop")
     call expect(WIN_EV_CLOSE)
+    call win_close(win)
     call background_wait(desktop)
     call check(index(seen, "[open 3 2 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
         "[frame 1 3 2]=4[copy 1 two" // achar(10) // "lines][paste 1]") == 1, "all requests in their order: " // seen)
-    call win_close(win)
     call network_close(listener, status)
     call folder_remove_tree(folder, status)
     if (failures > 0) error stop 1
@@ -107,7 +107,7 @@ contains
             if (.not. got) cycle
             n = n + 1
             if (n == 1) call check(m%verb == "title" .and. m%text == "a b" // achar(10) // "c", "text")
-            if (n == 2) call check(m%verb == "size" .and. all(m%n(:2) == [7, -8]), "numbers")
+            if (n == 2) call check(m%verb == "size" .and. m%n(1) == 7 .and. m%n(2) == -8, "numbers")
         end do
         call check(n == 2 .and. len(buffer) == 0, "two messages and nothing left")
         buffer = "size 1 2 3 4 5 6 -1" // achar(10)
@@ -119,7 +119,7 @@ contains
     end subroutine split_messages
 
     subroutine play_desktop(context)
-        type(c_ptr), value :: context
+        type(c_ptr), intent(in) :: context
         type(connection_t) :: c
         type(status_t) :: s
         type(message_t) :: m
@@ -156,10 +156,9 @@ contains
                     wire_message("key", [0, 252, 0, 0], "ü"), s)
             case ("frame")
                 frames = frames + 1
-                write (line, '(a, i0)') folder // "/desk-5-", m%n(1)
                 call file_read_all(folder // "/desk-5-" // achar(48 + m%n(1)), content, s)
                 seen = seen // "=" // achar(48 + iachar(content(1:1)))
-                call check(len(content) == 24 .and. content == repeat(content(1:1), 24), "a whole frame")
+                call check(content == repeat(content(1:1), 24), "a whole frame")
                 if (frames == 3) call network_send(c, wire_message("taken", [1]), s)
             case ("paste")
                 call network_send(c, wire_message("clipboard", [1], "of the desktop") // &

@@ -7,8 +7,8 @@ module fortwin_screen
     use iso_c_binding
     use iso_fortran_env, only: int8, int16, int32, int64
     use fortstd_status, only: status_t
-    use fortstd_system, only: file_t, file_open, file_close, file_write_from, folder_t, &
-        folder_open, folder_close, folder_list, OPEN_READ, OPEN_WRITE
+    use fortstd_system, only: file_t, file_open, file_close, file_write_from, &
+        folder_list, OPEN_READ, OPEN_WRITE
     use fortstd_string, only: string_list_t
     use fortwin_xcb, only: pollfd_t, c_poll, c_read
     use fortwin_events, only: WIN_CURSOR_TEXT, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
@@ -98,22 +98,20 @@ contains
     end subroutine numbers
 
     subroutine open_devices()
-        type(folder_t) :: folder
         type(string_list_t) :: names
+        integer, allocatable :: kinds(:)
         type(status_t) :: status
         character(len=:), allocatable :: name
         integer :: k
         ndevices = 0
-        call folder_open(folder, "/dev/input", status)
+        call folder_list("/dev/input", names, kinds, status)
         if (.not. status%ok()) return
-        call folder_list(folder, names, status=status)
-        do k = 1, names%size()
+        do k = 1, names%n
             name = names%get(k)
             if (index(name, "event") /= 1 .or. ndevices == MOST_DEVICES) cycle
             call file_open(devices(ndevices + 1), "/dev/input/" // name, OPEN_READ, status)
             if (status%ok()) ndevices = ndevices + 1
         end do
-        call folder_close(folder, status)
     end subroutine open_devices
 
     subroutine screen_close()
