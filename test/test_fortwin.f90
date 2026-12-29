@@ -282,6 +282,7 @@ contains
         character(*), intent(in) :: display
         type(window_t) :: c
         integer(int8) :: pixels(4, 40, 40)
+        character(len=:), allocatable :: got
         integer :: st, cs
         call execute_command_line("command -v magick >/dev/null 2>&1", exitstat=st, cmdstat=cs)
         if (st /= 0 .or. cs /= 0) return
@@ -304,6 +305,18 @@ contains
         call drain(c)
         call check(pixel_at(display, c, 20, 20) == "0,0,255", &
             "a frame drawn on the mapped window shows: " // pixel_at(display, c, 20, 20))
+        pixels(1, :, :) = -1_int8
+        pixels(1, 10, 21) = 0_int8                                      ! left of the area
+        call win_present_pixels(c, pixels, reshape([10, 20, 7, 5], [4, 1]))
+        call drain(c)
+        got = pixel_at(display, c, 10, 20) // " " // pixel_at(display, c, 16, 24) // " " // &
+            pixel_at(display, c, 9, 20) // " " // pixel_at(display, c, 17, 24) // " " // pixel_at(display, c, 16, 25)
+        call check(got == "255,0,255 255,0,255 0,0,255 0,0,255 0,0,255", "only the area is sent: " // got)
+        call win_set_visible(c, .false.)
+        call win_present_pixels(c, pixels, reshape([integer ::], [4, 0]))
+        call win_set_visible(c, .true.)
+        call drain(c)
+        call check(pixel_at(display, c, 30, 30) == "255,0,255", "a window shown again has the whole frame")
         call win_close(c)
 
         call check(win_open(c, "maximized frame", 40, 40, visible=.false.), "maximized window opens")

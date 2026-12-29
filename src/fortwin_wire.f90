@@ -8,8 +8,9 @@ module fortwin_wire
     !!   title                     text: title
     !!   size W H                  a size it wants
     !!   show N, maximize, fullscreen N, cursor KIND
-    !!   frame K W H               the file SOCKET-ID-K holds W x H pixels, RGBA8 from the top.
-    !!                             It belongs to the desktop until `taken K`
+    !!   frame K W H FIRST N       the file SOCKET-ID-K holds W x H pixels, RGBA8 from the top.
+    !!                             It belongs to the desktop until `taken K`. Only the N lines
+    !!                             from FIRST (0: the top one) differ from the last frame, N = 0: all may
     !!   copy N, paste N           sets or asks for the clipboard (N = 1) or the selection (2)
     !! From the desktop:
     !!   welcome ID SCALE          SCALE in percent

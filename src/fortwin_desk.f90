@@ -9,7 +9,7 @@ module fortwin_desk
     use fortstd_program, only: queue_t, event_t, queue_open, queue_read, queue_wait, queue_wake, &
         queue_remove, EVENT_NONE, EVENT_DATA, EVENT_CLOSED
     use fortstd_system, only: file_t, file_open, file_close, file_write_from, file_remove, &
-        OPEN_WRITE, CREATE_OR_EMPTY
+        OPEN_WRITE, CREATE_OR_EMPTY, CREATE_IF_MISSING
     use fortwin_wire, only: message_t, wire_message, wire_take
     implicit none
     private
@@ -26,6 +26,9 @@ module fortwin_desk
         character(len=:), allocatable :: arrived
         type(message_t), allocatable :: kept(:)     ! came while something else was waited for
         logical :: lent(FRAMES) = .false.           ! the desktop still reads this frame
+        integer :: width = 0, height = 0            ! of the pictures in the files
+        ! First and last line that changed since the last message, and since each file was written
+        integer :: news(2) = 0, old(2, FRAMES) = 0
     end type client_t
 
     type(client_t), save, target :: clients(MOST_WINDOWS)
@@ -229,16 +232,41 @@ contains
         end do
     end subroutine await
 
-    subroutine desk_present(k, pixels)
-        !! One more frame. Without a free file the desktop is slower than the
-        !! program, which then waits for it, at most a second.
-        integer, intent(in) :: k
+    pure function span(a, b) result(lines)
+        !! From the first to the last line of both, 0 0: none.
+        integer, intent(in) :: a(2), b(2)
+        integer :: lines(2)
+        lines = [min(a(1), b(1)), max(a(2), b(2))]
+        if (a(2) == 0) lines = b
+        if (b(2) == 0) lines = a
+    end function span
+
+    subroutine desk_present(k, pixels, areas)
+        !! One more frame, of which these areas changed. Without a free file the
+        !! desktop is slower than the program, which then waits for it, at most
+        !! a second.
+        integer, intent(in) :: k, areas(:, :)
         integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
+        integer :: lines(2), j, how
         type(file_t) :: file
         type(status_t) :: status, ignored
         type(message_t) :: m
         logical :: got
         integer :: f, turns
+        lines = 0
+        do j = 1, size(areas, 2)
+            lines = span(lines, [areas(2, j) + 1, areas(2, j) + areas(4, j)])
+        end do
+        if (clients(k)%width /= size(pixels, 2) .or. clients(k)%height /= size(pixels, 3)) then
+            clients(k)%width = size(pixels, 2)
+            clients(k)%height = size(pixels, 3)
+            lines = [1, clients(k)%height]
+        end if
+        clients(k)%news = span(clients(k)%news, lines)
+        if (clients(k)%news(2) == 0) return
+        do j = 1, FRAMES
+            clients(k)%old(:, j) = span(clients(k)%old(:, j), lines)
+        end do
         do turns = 1, 10
             call fetch(0_int64)
             do
@@ -251,13 +279,20 @@ contains
             call fetch(SECOND / 10)
         end do
         if (f == 0 .or. clients(k)%lost) return
-        call file_open(file, frame_name(clients(k)%id, f), OPEN_WRITE, status, creation=CREATE_OR_EMPTY)
+        lines = clients(k)%old(:, f)
+        how = CREATE_IF_MISSING
+        if (all(lines == [1, clients(k)%height])) how = CREATE_OR_EMPTY
+        call file_open(file, frame_name(clients(k)%id, f), OPEN_WRITE, status, creation=how)
         if (.not. status%ok()) return
-        call file_write_from(file, 0_int64, c_loc(pixels), size(pixels, kind=int64), status)
+        call file_write_from(file, 4_int64 * size(pixels, 2) * (lines(1) - 1), c_loc(pixels(1, 1, lines(1))), &
+            4_int64 * size(pixels, 2) * (lines(2) - lines(1) + 1), status)
         call file_close(file, ignored)
         if (.not. status%ok()) return
         clients(k)%lent(f) = .true.
-        call desk_tell(k, "frame", [f, size(pixels, 2), size(pixels, 3)])
+        clients(k)%old(:, f) = 0
+        lines = clients(k)%news
+        clients(k)%news = 0
+        call desk_tell(k, "frame", [f, size(pixels, 2), size(pixels, 3), lines(1) - 1, lines(2) - lines(1) + 1])
     end subroutine desk_present
 
     function desk_paste(k, which) result(text)
