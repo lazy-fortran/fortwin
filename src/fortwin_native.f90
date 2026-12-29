@@ -283,9 +283,13 @@ contains
         win%cursor = k
         call fw_cursor(win%conn, int(k, c_int))
     end subroutine
-    subroutine win_present_pixels(win, pixels)
+    subroutine win_present_pixels(win, pixels, areas)
         type(window_t), intent(inout) :: win
         integer(c_int8_t), intent(in) :: pixels(:,:,:)
+        integer, intent(in), optional :: areas(:,:) ! what changed
+        if (present(areas)) then
+            if (size(areas, 2) == 0) return
+        end if
         call fw_present(win%conn, pixels, int(size(pixels,2),c_int), int(size(pixels,3),c_int))
     end subroutine
     subroutine win_flush(win)

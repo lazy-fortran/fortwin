@@ -28,7 +28,9 @@ module fortwin_screen
     integer, save :: ndevices = 0, width = 0, height = 0, stride = 0
     integer(int32), allocatable, target, save :: shown(:, :)    ! as in the memory of the screen, with pointer
     integer(int32), allocatable, save :: frame(:, :)            ! the last frame without it
+    logical, allocatable, save :: is_old(:)     ! lines that the screen does not show yet
     integer, save :: px = 0, py = 0, shape = 0
+    integer, save :: shown_at = -1              ! line of the pointer on the screen, -1: none
     logical, save :: has_pointer = .false.
     type(message_t), allocatable, save :: arrived(:)
 
@@ -77,6 +79,8 @@ contains
         allocate (shown(w, h), source=-1_int32)
         allocate (frame(w, h), source=0_int32)
         allocate (arrived(0))
+        allocate (is_old(h), source=.true.)
+        shown_at = -1
         px = w / 2
         py = h / 2
         call open_devices()
@@ -122,7 +126,7 @@ contains
             call file_close(devices(k), ignored)
         end do
         ndevices = 0
-        if (allocated(shown)) deallocate (shown, frame, arrived)
+        if (allocated(shown)) deallocate (shown, frame, arrived, is_old)
     end subroutine screen_close
 
     ! --- input --------------------------------------------------------------------
@@ -229,19 +233,25 @@ contains
 
     ! --- output -------------------------------------------------------------------
 
-    subroutine screen_present(pixels)
+    subroutine screen_present(pixels, areas)
+        !! Of a frame only these areas are new.
         integer(int8), intent(in), contiguous :: pixels(:, :, :)
-        integer :: x, y
+        integer, intent(in) :: areas(:, :)
+        integer :: x, y, k, right
         if (.not. allocated(frame)) return
-        !$omp parallel do private(x)
-        do y = 1, min(height, size(pixels, 3))
-            do x = 1, min(width, size(pixels, 2))
-                frame(x, y) = ior(ior(ishft(iand(int(pixels(1, x, y), int32), 255), 16), &
-                    ishft(iand(int(pixels(2, x, y), int32), 255), 8)), &
-                    iand(int(pixels(3, x, y), int32), 255))
+        do k = 1, size(areas, 2)
+            right = min(width, size(pixels, 2), areas(1, k) + areas(3, k))
+            !$omp parallel do private(x)
+            do y = areas(2, k) + 1, min(height, size(pixels, 3), areas(2, k) + areas(4, k))
+                do x = areas(1, k) + 1, right
+                    frame(x, y) = ior(ior(ishft(iand(int(pixels(1, x, y), int32), 255), 16), &
+                        ishft(iand(int(pixels(2, x, y), int32), 255), 8)), &
+                        iand(int(pixels(3, x, y), int32), 255))
+                end do
             end do
+            !$omp end parallel do
+            is_old(max(1, areas(2, k) + 1):min(height, areas(2, k) + areas(4, k))) = .true.
         end do
-        !$omp end parallel do
         call show()
     end subroutine screen_present
 
@@ -253,15 +263,18 @@ contains
     end subroutine screen_cursor
 
     subroutine show()
-        !! Sends the lines that differ from what the screen shows.
-        integer(int32) :: line(width)
+        !! Sends the lines with something new, where the pointer was and where
+        !! it is now among them.
         integer :: y, first
+        call touch_pointer(shown_at)
+        shown_at = -1
+        if (has_pointer) shown_at = py
+        call touch_pointer(shown_at)
         first = 0
         do y = 1, height
-            line = frame(:, y)
-            if (has_pointer .and. y > py .and. y <= py + POINTER_HEIGHT) call add_pointer(line, y - py)
-            if (any(line /= shown(:, y))) then
-                shown(:, y) = line
+            if (is_old(y)) then
+                shown(:, y) = frame(:, y)
+                if (has_pointer .and. y > py .and. y <= py + POINTER_HEIGHT) call add_pointer(shown(:, y), y - py)
                 if (first == 0) first = y
             else if (first > 0) then
                 call send(first, y - 1)
@@ -269,7 +282,13 @@ contains
             end if
         end do
         if (first > 0) call send(first, height)
+        is_old = .false.
     end subroutine show
+
+    subroutine touch_pointer(top)
+        integer, intent(in) :: top
+        if (top >= 0) is_old(top + 1:min(height, top + POINTER_HEIGHT)) = .true.
+    end subroutine touch_pointer
 
     subroutine add_pointer(line, row)
         integer(int32), intent(inout) :: line(:)

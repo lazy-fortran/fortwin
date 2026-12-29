@@ -56,6 +56,12 @@ program test_desk
         pixels = int(k, int8)
         call win_present_pixels(win, pixels)
     end do
+    ! From here only one line changes, but each file has older pictures than that
+    pixels(:, :, 2) = 5_int8
+    call win_present_pixels(win, pixels, reshape([0, 1, 3, 1], [4, 1]))
+    call win_present_pixels(win, pixels, reshape([integer ::], [4, 0]))
+    pixels(:, 2, 1) = 6_int8
+    call win_present_pixels(win, pixels, reshape([1, 0, 1, 1], [4, 1]))
     call system_clock(before, rate)
     call win_wait(win, 0.3)
     call system_clock(after)
@@ -66,7 +72,7 @@ program test_desk
     call win_close(win)
     call background_wait(desktop)
     call check(index(seen, "[open 3 2 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
-        "[frame 1 3 2]=4[copy 1 two" // achar(10) // "lines][paste 1]") == 1, "all requests in their order: " // seen)
+        "[frame 1 3 2]=4[frame 2 3 2]=445 1 1[frame 3 3 2]=465 0 1[copy 1 two" // achar(10) // "lines][paste 1]") == 1, "all requests in their order: " // seen)
     call network_close(listener, status)
     call folder_remove_tree(folder, status)
     if (failures > 0) error stop 1
@@ -163,7 +169,11 @@ contains
                 frames = frames + 1
                 call file_read_all(folder // "/desk-5-" // achar(48 + m%n(1)), content, s)
                 seen = seen // "=" // achar(48 + iachar(content(1:1)))
-                call check(content == repeat(content(1:1), 24), "a whole frame")
+                if (frames <= 4) call check(content == repeat(content(1:1), 24), "a whole frame")
+                if (frames > 4) then
+                    write (line, '(2(1x, i0))') m%n(4:5)
+                    seen = seen // achar(48 + iachar(content(5:5))) // achar(48 + iachar(content(13:13))) // trim(line)
+                end if
                 if (frames >= 3) call network_send(c, wire_message("taken", [frames - 2]), s)
             case ("paste")
                 call network_send(c, wire_message("clipboard", [1], "of the desktop") // &

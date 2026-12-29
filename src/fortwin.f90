@@ -84,18 +84,21 @@ module fortwin
         ! Shown by fortdesk (its number there) or as the whole screen, not by an X server.
         integer :: desk = 0
         logical :: on_screen = .false.
+        ! The X server may have lost pixels, so the next frame is sent whole.
+        logical :: needs_all = .true.
     end type window_t
 
     integer(c_int), save :: wake_fds(2) = -1
 
     interface
-        subroutine xcb_pixels(connection, window, pixels, width, height, depth, background) &
+        subroutine xcb_pixels(connection, window, pixels, width, area, depth, background) &
                 bind(C, name="fortwin_xcb_pixels")
             import c_ptr, c_int32_t, c_int8_t, c_int
             type(c_ptr), value :: connection
             integer(c_int32_t), value :: window
             integer(c_int8_t), intent(in) :: pixels(*)
-            integer(c_int), value :: width, height, depth, background
+            integer(c_int), value :: width, depth, background
+            integer(c_int), intent(in) :: area(4)
         end subroutine
     end interface
 
@@ -106,22 +109,38 @@ module fortwin
     type(dropped_t), allocatable, save :: drops(:)
 
 contains
-    subroutine win_present_pixels(win, pixels)
+    subroutine win_present_pixels(win, pixels, areas)
+        !! Shows a frame. `areas` names what differs from the last one: x, y,
+        !! width and height of each part, no part at all for the same frame.
         type(window_t), intent(inout) :: win
         integer(int8), intent(in), contiguous :: pixels(:, :, :)
+        integer, intent(in), optional :: areas(:, :)
+        integer, allocatable :: parts(:, :)
+        integer :: k
         if (size(pixels, 1) /= 4) return
+        parts = reshape([0, 0, size(pixels, 2), size(pixels, 3)], [4, 1])
+        if (present(areas) .and. .not. win%needs_all) parts = areas
+        win%needs_all = .false.
         if (win%desk > 0) then
-            call desk_present(win%desk, pixels)
+            call desk_present(win%desk, pixels, parts)
             return
         end if
         if (win%on_screen) then
-            call screen_present(pixels)
+            call screen_present(pixels, parts)
             return
         end if
+        if (win%visible) then
+            do k = 1, size(parts, 2)
+                call xcb_pixels(win%conn, win%id, pixels, int(size(pixels, 2), c_int), &
+                    int(parts(:, k), c_int), int(win%depth, c_int), 0_c_int)
+            end do
+            return
+        end if
+        ! A hidden window maps with this frame as its background.
         call xcb_pixels(win%conn, win%id, pixels, int(size(pixels, 2), c_int), &
-            int(size(pixels, 3), c_int), int(win%depth, c_int), &
-            merge(1_c_int, 0_c_int, .not. win%visible))
-        if (.not. win%visible) win%frame_background = .true.
+            int([0, 0, size(pixels, 2), size(pixels, 3)], c_int), int(win%depth, c_int), 1_c_int)
+        win%frame_background = .true.
+        win%needs_all = .true.
     end subroutine
 
     subroutine restore_background(win)
@@ -394,6 +413,7 @@ contains
         logical, intent(in) :: visible
         type(xcb_cookie_t) :: ck
         if (visible .eqv. win%visible) return
+        win%needs_all = .true.
         if (win%desk > 0 .or. win%on_screen) then
             if (win%desk > 0) call desk_tell(win%desk, "show", [merge(1, 0, visible)])
             win%visible = visible
@@ -867,6 +887,7 @@ contains
         case (12) ! Expose
             if (u16(b, 16) == 0) then ! last of a series
                 ev%kind = WIN_EV_EXPOSE
+                win%needs_all = .true.
                 call push(win, ev)
             end if
         case (17) ! DestroyNotify
@@ -889,6 +910,7 @@ contains
             if (w /= win%width .or. h /= win%height) then
                 win%width = w
                 win%height = h
+                win%needs_all = .true.
                 ev%kind = WIN_EV_RESIZE
                 call push(win, ev)
             end if

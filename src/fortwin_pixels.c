@@ -52,8 +52,10 @@ static int load(void) {
 #undef LOAD
 }
 void fortwin_xcb_pixels(void *connection, uint32_t window, const uint8_t *rgba,
-                        int width, int height, int depth,
+                        int frame_width, const int *area, int depth,
                         int background) {
+  /* area: x, y, width, height of the part of the frame that is sent */
+  int left = area[0], top = area[1], width = area[2], height = area[3];
   if (!connection || !window || width <= 0 || height <= 0 || depth != 24 ||
       !load())
     return;
@@ -76,9 +78,12 @@ void fortwin_xcb_pixels(void *connection, uint32_t window, const uint8_t *rgba,
     int n = height - y;
     if (n > rows)
       n = rows;
-    for (int k = 0; k < n * width; ++k) {
-      const uint8_t *p = rgba + 4 * ((size_t)y * width + k);
-      pixels[k] = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+    for (int row = 0; row < n; ++row) {
+      const uint8_t *p =
+          rgba + 4 * ((size_t)(top + y + row) * frame_width + left);
+      uint32_t *out = pixels + (size_t)row * width;
+      for (int k = 0; k < width; ++k, p += 4)
+        out[k] = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
     }
     put_image(connection, 2, pixmap, gc, (uint16_t)width, (uint16_t)n, 0,
               (int16_t)y, 0, 24, (uint32_t)(n * width * 4),
@@ -90,8 +95,8 @@ void fortwin_xcb_pixels(void *connection, uint32_t window, const uint8_t *rgba,
     clear_area(connection, 0, window, 0, 0, (uint16_t)width,
                (uint16_t)height);
   } else {
-    copy_area(connection, pixmap, window, gc, 0, 0, 0, 0, (uint16_t)width,
-              (uint16_t)height);
+    copy_area(connection, pixmap, window, gc, 0, 0, (int16_t)left, (int16_t)top,
+              (uint16_t)width, (uint16_t)height);
   }
   free_gc(connection, gc);
   free_pixmap(connection, pixmap);
