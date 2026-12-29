@@ -4,7 +4,7 @@ module fortwin_screen
     use iso_c_binding
     use iso_fortran_env, only: int8, int16, int32, int64
 #ifdef FORTWIN_FORTOS
-    use fortstd_system, only: time_sleep, time_steady
+    use fortstd_system, only: time_steady
 #else
     use fortstd_status, only: status_t
     use fortstd_system, only: file_t, file_open, file_close, file_write_from, &
@@ -215,16 +215,21 @@ contains
 
     logical function screen_wait(ms, wake_fd) result(woken)
         integer(c_int), intent(in) :: ms, wake_fd
-        integer(int64) :: deadline, remaining
+        integer(int64), target :: item(2)
+        integer(int64) :: deadline, remaining, ticks, ready
         woken = .false.
+        item = [3_int64, 0_int64]
         deadline = time_steady() + int(ms, int64)*1000000_int64
         do while (size(arrived) == 0)
+            ticks = -1
+            if (ms >= 0) then
+                remaining = max(0_int64, deadline - time_steady())
+                ticks = (remaining + TICK - 1) / TICK
+            end if
+            call fortrt_system_call(59_int64, 5_int64, transfer(c_loc(item), 0_int64), 1_int64, &
+                ticks, 0_int64, 0_int64, ready)
+            if (ready <= 0) return
             call read_fortos_input()
-            if (size(arrived) > 0) return
-            remaining = TICK
-            if (ms >= 0) remaining = min(TICK, deadline - time_steady())
-            if (remaining <= 0) return
-            call time_sleep(remaining)
         end do
     end function screen_wait
 

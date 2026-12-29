@@ -1,7 +1,8 @@
 program test_native
 #ifdef FORTWIN_FORTOS
     use iso_c_binding, only: c_int
-    use iso_fortran_env, only: int8
+    use iso_fortran_env, only: int8, int64
+    use fortstd_system, only: time_steady
     use fortwin_screen
     use fortwin_wire, only: message_t
     implicit none
@@ -9,6 +10,7 @@ program test_native
     integer(int8), allocatable :: pixels(:,:,:)
     type(message_t) :: event
     integer :: areas(4,2)
+    integer(int64) :: before
     logical :: got, moved, clicked
     if (.not. screen_open(w, h)) stop 1
     allocate (pixels(4, w, h))
@@ -25,7 +27,9 @@ program test_native
     moved = .false.
     clicked = .false.
     do
+        before = time_steady()
         if (screen_wait(2000_c_int, -1_c_int)) stop 3
+        if (time_steady() - before >= 2000000000_int64) stop 4
         call screen_next(event, got)
         if (.not. got) exit
         if (event%verb == 'pointer') moved = all(event%n(1:2) == [w/2+30, h/2+7])
