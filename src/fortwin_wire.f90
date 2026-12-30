@@ -11,6 +11,9 @@ module fortwin_wire
     !!   frame K W H FIRST N       the file SOCKET-ID-K holds W x H pixels, RGBA8 from the top.
     !!                             It belongs to the desktop until `taken K`. Only the N lines
     !!                             from FIRST (0: the top one) differ from the last frame, N = 0: all may
+    !!   memory W H                only on FortOS, before the first frame and one of another size: the
+    !!                             common memory that comes along takes the place of the three
+    !!                             files, one behind the other. Frames before it belong to the old one
     !!   copy N, paste N           sets or asks for the clipboard (N = 1) or the selection (2)
     !! From the desktop:
     !!   welcome ID SCALE VERSION  SCALE in percent
@@ -25,6 +28,7 @@ module fortwin_wire
     public :: message_t, wire_message, wire_take
 
     integer, parameter, public :: WIRE_VERSION = 1
+    character(len=*), parameter, public :: WIRE_SERVICE = "desk"    ! the name of the desktop on FortOS
     integer, parameter :: MOST = 64 * 1024 * 1024, LONGEST_LINE = 160
 
     type :: message_t

@@ -1,16 +1,22 @@
 module fortwin_desk
     !! Windows inside a desktop that shows them (fortdesk), instead of an X
     !! server: a local connection for each window, named by the environment
-    !! variable FORTDESK, and three files with its last frames.
-    use iso_c_binding, only: c_loc
-    use iso_fortran_env, only: int8, int64
+    !! variable FORTDESK, and three files with its last frames. On FortOS a
+    !! service of the kernel and common memory.
+    use iso_c_binding, only: c_loc, c_f_pointer
+    use iso_fortran_env, only: int8, int32, int64
     use fortstd_status, only: status_t
     use fortstd_network, only: connection_t, network_connect_local, network_send, network_close
     use fortstd_program, only: queue_t, event_t, queue_open, queue_read, queue_wait, queue_wake, &
         queue_remove, EVENT_NONE, EVENT_DATA, EVENT_CLOSED
+#ifdef FORTWIN_FORTOS
+    use fortstd_shared, only: shared_memory_t, shared_create, shared_close
+    use fortstd_wait_fortos, only: wait_for_any
+#else
     use fortstd_system, only: file_t, file_open, file_close, file_write_from, file_remove, &
         OPEN_WRITE, CREATE_OR_EMPTY, CREATE_IF_MISSING
-    use fortwin_wire, only: message_t, wire_message, wire_take, WIRE_VERSION
+#endif
+    use fortwin_wire, only: message_t, wire_message, wire_take, WIRE_VERSION, WIRE_SERVICE
     implicit none
     private
     public :: desk_is_there, desk_open, desk_close, desk_tell, desk_next, desk_wait, desk_wake, &
@@ -29,6 +35,9 @@ module fortwin_desk
         integer :: width = 0, height = 0            ! of the pictures in the files
         ! First and last line that changed since the last message, and since each file was written
         integer :: news(2) = 0, old(2, FRAMES) = 0
+#ifdef FORTWIN_FORTOS
+        type(shared_memory_t) :: memory
+#endif
     end type client_t
 
     type(client_t), save, target :: clients(MOST_WINDOWS)
@@ -39,11 +48,15 @@ contains
 
     function socket() result(name)
         character(len=:), allocatable :: name
+#ifdef FORTWIN_FORTOS
+        name = WIRE_SERVICE
+#else
         integer :: n, stat
         call get_environment_variable("FORTDESK", length=n, status=stat)
         if (stat /= 0) n = 0
         allocate (character(len=n) :: name)
         if (n > 0) call get_environment_variable("FORTDESK", name)
+#endif
     end function socket
 
     logical function desk_is_there()
@@ -92,13 +105,19 @@ contains
     subroutine desk_close(k)
         integer, intent(in) :: k
         type(status_t) :: ignored
+#ifndef FORTWIN_FORTOS
         integer :: j
+#endif
         if (.not. clients(k)%used) return
         call queue_remove(queue, k)
         call network_close(clients(k)%connection, ignored)
+#ifdef FORTWIN_FORTOS
+        if (clients(k)%width > 0) call shared_close(clients(k)%memory, ignored)
+#else
         do j = 1, FRAMES
             if (clients(k)%id > 0) call file_remove(frame_name(clients(k)%id, j), ignored)
         end do
+#endif
         clients(k)%used = .false.
     end subroutine desk_close
 
@@ -172,9 +191,16 @@ contains
         logical, intent(out), optional :: woken
         type(event_t) :: event
         type(status_t) :: status
+        logical :: other
+        other = .false.
         if (present(woken)) woken = .false.
-        if (limit < 0) call queue_wait(queue, event, status)
-        if (limit >= 0) call queue_wait(queue, event, status, limit)
+#ifdef FORTWIN_FORTOS
+        ! Without threads, other queues of the program end a wait as well
+        if (present(woken)) other = wait_for_any(limit, .false.)
+#endif
+        if (limit < 0 .and. .not. other) call queue_wait(queue, event, status)
+        if (limit >= 0 .or. other) call queue_wait(queue, event, status, merge(0_int64, limit, other))
+        if (other) woken = event%kind == EVENT_NONE
         do while (status%ok() .and. event%kind /= EVENT_NONE)
             select case (event%kind)
             case (EVENT_DATA)
@@ -247,9 +273,8 @@ contains
         !! a second.
         integer, intent(in) :: k, areas(:, :)
         integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
-        integer :: lines(2), j, how
-        type(file_t) :: file
-        type(status_t) :: status, ignored
+        integer :: lines(2), j
+        type(status_t) :: status
         type(message_t) :: m
         logical :: got
         integer :: f, turns
@@ -258,6 +283,10 @@ contains
             lines = span(lines, [areas(2, j) + 1, areas(2, j) + areas(4, j)])
         end do
         if (clients(k)%width /= size(pixels, 2) .or. clients(k)%height /= size(pixels, 3)) then
+#ifdef FORTWIN_FORTOS
+            call renew_memory(clients(k), size(pixels, 2), size(pixels, 3), status)
+            if (.not. status%ok()) return
+#endif
             clients(k)%width = size(pixels, 2)
             clients(k)%height = size(pixels, 3)
             lines = [1, clients(k)%height]
@@ -279,14 +308,7 @@ contains
             call fetch(SECOND / 10)
         end do
         if (f == 0 .or. clients(k)%lost) return
-        lines = clients(k)%old(:, f)
-        how = CREATE_IF_MISSING
-        if (all(lines == [1, clients(k)%height])) how = CREATE_OR_EMPTY
-        call file_open(file, frame_name(clients(k)%id, f), OPEN_WRITE, status, creation=how)
-        if (.not. status%ok()) return
-        call file_write_from(file, 4_int64 * size(pixels, 2) * (lines(1) - 1), c_loc(pixels(1, 1, lines(1))), &
-            4_int64 * size(pixels, 2) * (lines(2) - lines(1) + 1), status)
-        call file_close(file, ignored)
+        call write_frame(clients(k), f, clients(k)%old(:, f), pixels, status)
         if (.not. status%ok()) return
         clients(k)%lent(f) = .true.
         clients(k)%old(:, f) = 0
@@ -294,6 +316,55 @@ contains
         clients(k)%news = 0
         call desk_tell(k, "frame", [f, size(pixels, 2), size(pixels, 3), lines(1) - 1, lines(2) - lines(1) + 1])
     end subroutine desk_present
+
+#ifdef FORTWIN_FORTOS
+    subroutine renew_memory(c, width, height, status)
+        type(client_t), intent(inout) :: c
+        integer, intent(in) :: width, height
+        type(status_t), intent(out) :: status
+        type(status_t) :: ignored
+        if (c%width > 0) call shared_close(c%memory, ignored)
+        c%width = 0
+        call shared_create(c%memory, 4_int64 * FRAMES * width * height, "frames", status)
+        if (.not. status%ok()) return
+        call network_send(c%connection, wire_message("memory", [width, height]), status, limit=5 * SECOND, &
+            memory=c%memory)
+        if (status%ok()) return
+        call shared_close(c%memory, ignored)
+        c%lost = .true.
+    end subroutine renew_memory
+
+    subroutine write_frame(c, f, lines, pixels, status)
+        type(client_t), intent(in) :: c
+        integer, intent(in) :: f, lines(2)
+        integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
+        type(status_t), intent(out) :: status
+        integer(int32), pointer, contiguous :: from(:, :), to(:, :, :)
+        integer :: y
+        call c_f_pointer(c_loc(pixels), from, [size(pixels, 2), size(pixels, 3)])
+        call c_f_pointer(c%memory%address, to, [size(pixels, 2), size(pixels, 3), FRAMES])
+        do y = lines(1), lines(2)
+            to(:, y, f) = from(:, y)
+        end do
+    end subroutine write_frame
+#else
+    subroutine write_frame(c, f, lines, pixels, status)
+        type(client_t), intent(in) :: c
+        integer, intent(in) :: f, lines(2)
+        integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
+        type(status_t), intent(out) :: status
+        type(file_t) :: file
+        type(status_t) :: ignored
+        integer :: how
+        how = CREATE_IF_MISSING
+        if (all(lines == [1, c%height])) how = CREATE_OR_EMPTY
+        call file_open(file, frame_name(c%id, f), OPEN_WRITE, status, creation=how)
+        if (.not. status%ok()) return
+        call file_write_from(file, 4_int64 * size(pixels, 2) * (lines(1) - 1), c_loc(pixels(1, 1, lines(1))), &
+            4_int64 * size(pixels, 2) * (lines(2) - lines(1) + 1), status)
+        call file_close(file, ignored)
+    end subroutine write_frame
+#endif
 
     function desk_paste(k, which) result(text)
         !! What the desktop has on the clipboard (1) or as the selection (2).

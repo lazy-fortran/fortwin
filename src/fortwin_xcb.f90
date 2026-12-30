@@ -234,6 +234,7 @@ module fortwin_xcb
     procedure(fn_xcb_create_glyph_cursor), pointer :: xcb_create_glyph_cursor => null()
     procedure(fn_xcb_free_cursor), pointer :: xcb_free_cursor => null()
 
+#ifndef FORTWIN_FORTOS
     interface
         subroutine c_free(p) bind(C, name="free")
             import :: c_ptr
@@ -273,8 +274,41 @@ module fortwin_xcb
             character(kind=c_char), intent(in) :: name(*)
         end function
     end interface
+#endif
 
 contains
+
+#ifdef FORTWIN_FORTOS
+    ! FortOS has neither X11 nor a C library: no library is ever loaded there,
+    ! so that nothing behind the first of these is reached.
+    type(c_ptr) function dlopen(name, flags)
+        character(kind=c_char), intent(in) :: name(*)
+        integer(c_int), value :: flags
+        associate (unused => name(1), unused_too => flags); end associate
+        dlopen = c_null_ptr
+    end function dlopen
+
+    type(c_funptr) function dlsym(handle, name)
+        type(c_ptr), value :: handle
+        character(kind=c_char), intent(in) :: name(*)
+        associate (unused => handle, unused_too => name(1)); end associate
+        dlsym = c_null_funptr
+    end function dlsym
+
+    subroutine c_free(p)
+        type(c_ptr), value :: p
+        associate (unused => p); end associate
+    end subroutine c_free
+
+    integer(c_int) function c_poll(fds, n, timeout)
+        type(pollfd_t), intent(inout) :: fds(*)
+        integer(c_long), value :: n
+        integer(c_int), value :: timeout
+        associate (unused => n, unused_too => timeout); end associate
+        fds(1)%revents = 0
+        c_poll = 0
+    end function c_poll
+#endif
 
     logical function xcb_load()
         !! libxcb, opened at run time: a program that never opens a window
