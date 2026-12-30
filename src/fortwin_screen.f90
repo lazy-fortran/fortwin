@@ -43,10 +43,10 @@ module fortwin_screen
     integer, save :: width = 0, height = 0, stride = 0
     integer(int32), allocatable, target, save :: shown(:, :)    ! as in the memory of the screen, with pointer
     integer(int32), allocatable, save :: frame(:, :)            ! the last frame without it
-    logical, allocatable, save :: is_old(:)     ! lines that the screen does not show yet
+    integer, allocatable, save :: old(:, :)     ! first and last dot of each line that the screen does not show yet, 0: none
     integer, save :: px = 0, py = 0, shape = 0
     integer, parameter :: NOWHERE = -1000
-    integer, save :: shown_at = NOWHERE         ! lines above the pointer on the screen
+    integer, save :: shown_at(3) = NOWHERE      ! dots left of the pointer on the screen, lines above it, and its shape
     logical, save :: has_pointer = .false.
     type(message_t), allocatable, save :: arrived(:)
 
@@ -131,7 +131,9 @@ contains
         allocate (shown(w, h), source=-1_int32)
         allocate (frame(w, h), source=0_int32)
         allocate (arrived(0))
-        allocate (is_old(h), source=.true.)
+        allocate (old(2, h))
+        old(1, :) = 1
+        old(2, :) = w
         shown_at = NOWHERE
         px = w / 2
         py = h / 2
@@ -185,7 +187,7 @@ contains
         end do
         ndevices = 0
 #endif
-        if (allocated(shown)) deallocate (shown, frame, arrived, is_old)
+        if (allocated(shown)) deallocate (shown, frame, arrived, old)
     end subroutine screen_close
 
     ! --- input --------------------------------------------------------------------
@@ -240,13 +242,14 @@ contains
         integer :: i
         do i = 1, 64
             event = system_call(48, 1_int64)
-            if (event < 0) return
+            if (event < 0) exit
             if (event >= MOUSE_EVENT) then
                 call read_movement(event)
             else
                 call read_key(int(event))
             end if
         end do
+        if (i > 1) call show()
     end subroutine read_fortos_input
 
     subroutine read_key(event)
@@ -296,7 +299,6 @@ contains
         end do
         buttons = next
         has_pointer = .true.
-        call show()
     end subroutine read_movement
 #else
     subroutine list_devices(fds)
@@ -395,7 +397,7 @@ contains
                 end do
             end do
             !$omp end parallel do
-            is_old(max(1, areas(2, k) + 1):min(height, areas(2, k) + areas(4, k))) = .true.
+            call touch(areas(1, k), areas(2, k), areas(3, k), areas(4, k))
         end do
         call show()
     end subroutine screen_present
@@ -408,32 +410,48 @@ contains
     end subroutine screen_cursor
 
     subroutine show()
-        !! Sends the lines with something new, where the pointer was and where
-        !! it is now among them.
-        integer :: y, first
-        call touch_pointer(shown_at)
-        shown_at = NOWHERE
-        if (has_pointer) shown_at = py - MARK(2, shape)
-        call touch_pointer(shown_at)
+        !! Sends what is new, where the pointer was and where it is now among it.
+        integer :: now(3), y, first
+        now = NOWHERE
+        if (has_pointer) now = [px - MARK(1, shape), py - MARK(2, shape), shape]
+        if (any(now /= shown_at)) then
+            call touch(shown_at(1), shown_at(2), POINTER_WIDTH, POINTER_HEIGHT)
+            call touch(now(1), now(2), POINTER_WIDTH, POINTER_HEIGHT)
+        end if
+        shown_at = now
         first = 0
         do y = 1, height
-            if (is_old(y)) then
-                shown(:, y) = frame(:, y)
-                if (y > shown_at .and. y <= shown_at + POINTER_HEIGHT) call add_pointer(shown(:, y), y - shown_at)
-                if (first == 0) first = y
-            else if (first > 0) then
-                call send(first, y - 1)
-                first = 0
+            if (old(2, y) > 0) then
+                shown(old(1, y):old(2, y), y) = frame(old(1, y):old(2, y), y)
+                if (y > now(2) .and. y <= now(2) + POINTER_HEIGHT) call add_pointer(shown(:, y), y - now(2))
             end if
+            ! Whole lines go together
+            if (old(1, y) == 1 .and. old(2, y) == width) then
+                if (first == 0) first = y
+                cycle
+            end if
+            if (first > 0) call send(first, y - 1)
+            first = 0
+            if (old(2, y) > 0) call write_pixels(old(1, y), y, 4_int64 * (old(2, y) - old(1, y) + 1))
         end do
         if (first > 0) call send(first, height)
-        is_old = .false.
+        old = 0
     end subroutine show
 
-    subroutine touch_pointer(top)
-        integer, intent(in) :: top
-        is_old(max(1, top + 1):min(height, top + POINTER_HEIGHT)) = .true.
-    end subroutine touch_pointer
+    subroutine touch(x, y, w, h)
+        integer, intent(in) :: x, y, w, h
+        integer :: left, right, k
+        left = max(1, x + 1)
+        right = min(width, x + w)
+        if (left > right) return
+        do k = max(1, y + 1), min(height, y + h)
+            if (old(2, k) == 0) then
+                old(:, k) = [left, right]
+            else
+                old(:, k) = [min(left, old(1, k)), max(right, old(2, k))]
+            end if
+        end do
+    end subroutine touch
 
     subroutine add_pointer(line, row)
         integer(int32), intent(inout) :: line(:)
@@ -469,16 +487,16 @@ contains
         integer, intent(in) :: first, last
         integer :: y
         if (stride == 4 * width) then
-            call write_pixels(first, int(last - first + 1, int64) * stride)
+            call write_pixels(1, first, int(last - first + 1, int64) * stride)
             return
         end if
         do y = first, last
-            call write_pixels(y, 4_int64 * width)
+            call write_pixels(1, y, 4_int64 * width)
         end do
     end subroutine send
 
-    subroutine write_pixels(row, bytes)
-        integer, intent(in) :: row
+    subroutine write_pixels(dot, row, bytes)
+        integer, intent(in) :: dot, row
         integer(int64), intent(in) :: bytes
         integer(int64) :: offset
 #ifdef FORTWIN_FORTOS
@@ -486,11 +504,11 @@ contains
 #else
         type(status_t) :: ignored
 #endif
-        offset = int(row - 1, int64)*stride
+        offset = int(row - 1, int64)*stride + 4 * (dot - 1)
 #ifdef FORTWIN_FORTOS
-        ignored = system_call(47, 2_int64, transfer(c_loc(shown(1, row)), 0_int64), offset, bytes)
+        ignored = system_call(47, 2_int64, transfer(c_loc(shown(dot, row)), 0_int64), offset, bytes)
 #else
-        call file_write_from(screen, offset, c_loc(shown(1, row)), bytes, ignored)
+        call file_write_from(screen, offset, c_loc(shown(dot, row)), bytes, ignored)
 #endif
     end subroutine write_pixels
 end module fortwin_screen
