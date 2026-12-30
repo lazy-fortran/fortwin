@@ -11,6 +11,8 @@ module fortwin_events
         WIN_EV_PINCH = 15
     ! Never sent on X11, which has no menu bar of the system (win_set_menu).
     integer, parameter :: WIN_EV_MENU = 16
+    ! Only inside fortdesk: the look its user has chosen, by its name in `text`.
+    integer, parameter :: WIN_EV_LOOK = 17
     integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
     integer, parameter :: WIN_CURSOR_DEFAULT = 0, WIN_CURSOR_TEXT = 1, WIN_CURSOR_POINTER = 2, &
         WIN_CURSOR_CROSSHAIR = 3, WIN_CURSOR_MOVE = 4, WIN_CURSOR_RESIZE_EW = 5, &
@@ -26,6 +28,6 @@ module fortwin_events
         integer :: codepoint = 0 ! the key's unshifted character, for shortcuts
         integer :: mods = 0 ! WIN_MOD_* held
         logical :: repeat = .false.
-        character(len=:), allocatable :: text ! UTF-8 of WIN_EV_TEXT
+        character(len=:), allocatable :: text ! UTF-8 of WIN_EV_TEXT, name of WIN_EV_LOOK
     end type win_event_t
 end module fortwin_events

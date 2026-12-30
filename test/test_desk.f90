@@ -42,6 +42,8 @@ program test_desk
     call check(win%scale == 1.5, "it has the scale of the desktop")
     call expect(WIN_EV_RESIZE)
     call check(win%width == 640 .and. win%height == 480, "it gets the size the desktop chose")
+    call expect(WIN_EV_LOOK)
+    call check(ev%text == "classic", "and the look of the desktop")
     call expect(WIN_EV_BUTTON_DOWN)
     call check(ev%button == 3 .and. ev%x == 11.0 .and. ev%y == 12.0, "a click with its place")
     call expect(WIN_EV_WHEEL)
@@ -161,6 +163,7 @@ contains
             select case (m%verb)
             case ("open")
                 call network_send(c, wire_message("welcome", [5, 150, 1]) // wire_message("size", [640, 480]) // &
+                    wire_message("look", text="classic") // &
                     wire_message("down", [3, 11, 12, 0]) // wire_message("wheel", [1, 2, 0, 0, -100]) // &
                     wire_message("key", [WIN_KEY_LEFT, 0, WIN_MOD_CTRL, 1]) // &
                     wire_message("key", [0, 252, 0, 0], "ü"), s)

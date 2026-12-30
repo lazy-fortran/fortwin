@@ -22,6 +22,8 @@ module fortwin_wire
     !!   wheel X Y MODS DX DY      in hundredths of a step
     !!   key KEY CODEPOINT MODS REPEAT, text: what it types
     !!   clipboard N, text         the answer to paste
+    !!   look, text                the name of the look the user has chosen, after `welcome` and
+    !!                             whenever it changes. A window may keep its own
     !! Version 0 is the original unversioned exchange. Version 1 has the same messages.
     implicit none
     private

@@ -35,7 +35,7 @@ module fortwin
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH, &
-        WIN_EV_MENU
+        WIN_EV_MENU, WIN_EV_LOOK
     public :: WIN_MOD_SHIFT, WIN_MOD_CTRL, WIN_MOD_ALT, WIN_MOD_META
     public :: WIN_CURSOR_DEFAULT, WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, &
         WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
@@ -680,6 +680,8 @@ contains
                 ev%kind = merge(WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, m%n(1) /= 0)
             case ("leave")
                 ev%kind = WIN_EV_LEAVE
+            case ("look")
+                ev = win_event_t(kind=WIN_EV_LOOK, text=m%text)
             case ("key")
                 win%mods = m%n(3)
                 ev%kind = WIN_EV_KEY_DOWN
