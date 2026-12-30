@@ -681,6 +681,8 @@ contains
                 ev%kind = WIN_EV_RESIZE
             case ("state")
                 call take_state(win, m%n)
+            case ("lost")       ! nobody sees it until the desktop is there again
+                call take_state(win, [0, win%width, win%height, nint(100 * win%scale), 0, 0])
             case ("focus")
                 ev%kind = merge(WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, m%n(1) /= 0)
             case ("leave")

@@ -7,7 +7,7 @@ program test_desk
     use fortstd_status, only: status_t
     use fortstd_network
     use fortstd_parallel, only: background_t, background_start, background_wait
-    use fortstd_system, only: file_read_all, folder_create_temporary, folder_remove_tree
+    use fortstd_system, only: file_read_all, folder_create_temporary, folder_remove_tree, time_sleep
     use fortwin
     use fortwin_keys, only: WIN_KEY_LEFT
     use fortwin_wire
@@ -73,9 +73,10 @@ program test_desk
     call expect(WIN_EV_CLOSE)
     call win_close(win)
     call background_wait(desktop)
-    call check(index(seen, "[open 3 2 2 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
+    call check(index(seen, "[open 3 2 3 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
         "[frame 1 3 2]=4[frame 2 3 2]=445 1 1[frame 3 3 2]=465 0 1[copy 1 two" // achar(10) // "lines][paste 1]") == 1, "all requests in their order: " // seen)
     call check_states()
+    call check_return()
     call network_close(listener, status)
     call folder_remove_tree(folder, status)
     if (failures > 0) error stop 1
@@ -155,6 +156,79 @@ contains
         end do
         call network_close(c, s)
     end subroutine play_states
+
+    subroutine check_return()
+        !! The desktop crashes and is there again: the window goes back to its place.
+        integer(int8) :: larger(4, 3, 5)
+        seen = ""
+        call background_start(desktop, play_crash, c_null_ptr)
+        call check(win_open(win, "Before", 3, 5), "the window opens for a crash")
+        call expect(WIN_EV_FOCUS_IN)
+        call win_set_title(win, "Title")
+        call win_set_visible(win, .true.)
+        call win_set_cursor(win, 2)
+        larger = 1_int8
+        call win_present_pixels(win, larger)
+        call expect(WIN_EV_FOCUS_OUT)
+        call check(win%hidden, "nobody sees it without a desktop")
+        call expect(WIN_EV_EXPOSE)
+        call check(.not. win%hidden, "until that is there again")
+        pixels = 2_int8
+        call win_present_pixels(win, pixels, reshape([integer ::], [4, 0]))
+        call win_present_pixels(win, pixels, reshape([0, 0, 3, 1], [4, 1]))
+        call expect(WIN_EV_CLOSE)
+        call win_close(win)
+        call background_wait(desktop)
+        call check(seen == "[open 3 Before][show 1 ][frame 1 60][open 3 Title][show 1 ][cursor 2 ][again 0 at 7 8]" // &
+            "[frame 1 24][frame 2 24]", "what both desktops hear: " // seen)
+    end subroutine check_return
+
+    subroutine play_crash(context)
+        type(c_ptr), intent(in) :: context
+        type(connection_t) :: c
+        type(status_t) :: s
+        type(message_t) :: m
+        character(len=:), allocatable :: buffer, part, content
+        character(len=40) :: line
+        logical :: got, broken
+        integer :: life
+        associate (unused => context); end associate
+        do life = 1, 2
+            buffer = ""
+            call network_accept(c, listener, s, limit=5000000000_int64)
+            do while (s%ok())
+                call wire_take(buffer, m, got, broken)
+                if (.not. got) then
+                    call network_receive(c, part, s, limit=5000000000_int64)
+                    if (len(part) == 0) exit
+                    buffer = buffer // part
+                    cycle
+                end if
+                if (m%verb == "title" .or. (m%verb == "cursor" .and. life == 1)) cycle
+                write (line, '(i0)') m%n(1)
+                if (m%verb == "open") write (line, '(i0)') m%n(3)
+                if (m%verb == "frame") then
+                    call file_read_all(folder // "/desk-" // achar(48 + life) // "-" // achar(48 + m%n(1)), content, s)
+                    write (line, '(i0, 1x, i0)') m%n(1), len(content)
+                    call check(content == repeat(achar(life), len(content)), "a whole frame after a crash")
+                    seen = seen // "[frame " // trim(line) // "]"
+                    if (life == 2 .and. m%n(1) == 1) cycle
+                    if (life == 2) call network_send(c, wire_message("end"), s)
+                    exit
+                end if
+                seen = seen // "[" // trim(m%verb) // " " // trim(line) // " " // m%text // "]"
+                if (m%verb == "open" .and. life == 1) call network_send(c, wire_message("welcome", [1, 100, 3]) // &
+                    wire_message("state", [1, 3, 5, 100, 3]) // wire_message("place", text="at 7 8"), s)
+                if (m%verb == "again") call network_send(c, wire_message("welcome", [2, 100, 3]) // &
+                    wire_message("state", [1, 3, 2, 100, STATE_IS_SEEN]), s)
+            end do
+            call network_close(c, s)
+            if (life == 2) exit
+            call network_close(listener, s)
+            call time_sleep(300000000_int64)
+            call network_listen_local(listener, folder // "/desk", s)
+        end do
+    end subroutine play_crash
 
     subroutine check(is_right, what)
         logical, intent(in) :: is_right
