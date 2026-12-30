@@ -109,7 +109,7 @@ contains
         character(len=:), allocatable :: all, buffer
         type(message_t) :: m
         logical :: got, broken
-        integer :: k, n
+        integer :: k, n, taken
         all = wire_message("title", text="a b" // achar(10) // "c") // wire_message("size", [7, -8])
         buffer = ""
         n = 0
@@ -123,6 +123,14 @@ contains
             if (n == 2) call check(m%verb == "size" .and. m%n(1) == 7 .and. m%n(2) == -8, "numbers")
         end do
         call check(n == 2 .and. len(buffer) == 0, "two messages and nothing left")
+        taken = 0
+        call wire_take(all, m, got, broken, taken)
+        call check(got .and. m%text == "a b" // achar(10) // "c", "the first one in place")
+        n = taken
+        call wire_take(all, m, got, broken, taken)
+        call check(got .and. m%n(2) == -8 .and. taken == len(all) .and. n > 0 .and. n < taken, "the second one behind it")
+        call wire_take(all, m, got, broken, taken)
+        call check(.not. (got .or. broken) .and. taken == len(all), "and no third one")
         buffer = "size 1 2 3 4 5 6 -1" // achar(10)
         call wire_take(buffer, m, got, broken)
         call check(broken .and. .not. got, "a negative length is broken")
