@@ -56,29 +56,36 @@ contains
         if (present(text)) bytes = bytes // text
     end function wire_message
 
-    subroutine wire_take(buffer, message, got, broken)
-        !! Takes the first message out of `buffer` once all of it is there.
+    subroutine wire_take(buffer, message, got, broken, taken)
+        !! Takes the first message out of `buffer` once all of it is there. With
+        !! `taken` the buffer stays as it is: so many of its bytes are read, now
+        !! those of this message as well. Many messages then cost no copies.
         character(len=:), allocatable, intent(inout) :: buffer
         type(message_t), intent(out) :: message
         logical, intent(out) :: got, broken
-        integer :: line, length, stat, space
+        integer, intent(inout), optional :: taken
+        integer :: line, length, stat, space, at
         got = .false.
         broken = .false.
         message%text = ""
-        line = index(buffer(:min(len(buffer), LONGEST_LINE)), new_line("a"))
-        broken = line == 0 .and. len(buffer) >= LONGEST_LINE
+        at = 0
+        if (present(taken)) at = taken
+        line = index(buffer(at + 1:min(len(buffer), at + LONGEST_LINE)), new_line("a"))
+        broken = line == 0 .and. len(buffer) - at >= LONGEST_LINE
         if (line == 0) return
-        space = index(buffer(:line), " ")
+        space = index(buffer(at + 1:at + line), " ")
         broken = space < 2 .or. space > len(message%verb) + 1
         if (broken) return
-        message%verb = buffer(:space - 1)
-        read (buffer(space:line - 1), *, iostat=stat) message%n, length
+        message%verb = buffer(at + 1:at + space - 1)
+        line = at + line
+        read (buffer(at + space:line - 1), *, iostat=stat) message%n, length
         broken = stat /= 0
         if (.not. broken) broken = length < 0 .or. length > MOST
         if (broken) return
         if (len(buffer) < line + length) return
         message%text = buffer(line + 1:line + length)
-        buffer = buffer(line + length + 1:)
+        if (present(taken)) taken = line + length
+        if (.not. present(taken)) buffer = buffer(line + length + 1:)
         got = .true.
     end subroutine wire_take
 end module fortwin_wire
