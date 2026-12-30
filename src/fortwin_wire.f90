@@ -18,6 +18,8 @@ module fortwin_wire
     !!                             common memory that comes along takes the place of the three
     !!                             files, one behind the other. Frames before it belong to the old one
     !!   copy N, paste N           sets or asks for the clipboard (N = 1) or the selection (2)
+    !!   drag N, text              the pressed button of the pointer pulls this out of the window: a text
+    !!                             (N = 1) or the paths of files, one per line (2). 0: no longer
     !! From the desktop:
     !!   welcome ID SCALE VERSION  SCALE in percent
     !!   state N W H SCALE FLAGS   everything that decides about a picture, with a number that
@@ -32,16 +34,20 @@ module fortwin_wire
     !!   wheel X Y MODS DX DY      in hundredths of a step
     !!   key KEY CODEPOINT MODS REPEAT, text: what it types
     !!   clipboard N, text         the answer to paste
+    !!   over X Y N                a text or files (N as in `drag`) are pulled over this place of the
+    !!                             window, N = 0: they have left it. Comes instead of `pointer`
+    !!   drop X Y N, text          they are let go there
     !!   look, text                the name of the look the user has chosen, after `welcome` and
     !!                             whenever it changes. A window may keep its own
     !! Version 0 is the original unversioned exchange. Version 1 has the same messages,
-    !! version 2 has `state`, version 3 has `place`, `again` and `end`.
+    !! version 2 has `state`, version 3 has `place`, `again` and `end`, version 4 `drag`, `over` and `drop`.
     implicit none
     private
     public :: message_t, wire_message, wire_take
 
-    integer, parameter, public :: WIRE_VERSION = 3
+    integer, parameter, public :: WIRE_VERSION = 4
     integer, parameter, public :: STATE_HAS_KEYS = 1, STATE_IS_SEEN = 2
+    integer, parameter, public :: DRAG_TEXT = 1, DRAG_FILES = 2
     character(len=*), parameter, public :: WIRE_SERVICE = "desk"    ! the name of the desktop on FortOS
     integer, parameter :: MOST = 64 * 1024 * 1024, LONGEST_LINE = 160
 

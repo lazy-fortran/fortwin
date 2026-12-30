@@ -13,6 +13,12 @@ module fortwin_events
     integer, parameter :: WIN_EV_MENU = 16
     ! Only inside fortdesk: the look its user has chosen, by its name in `text`.
     integer, parameter :: WIN_EV_LOOK = 17
+    ! Only inside fortdesk: something is pulled over this place of the window or
+    ! let go there, with the button of the pointer. `button` tells what it is
+    ! (WIN_DRAG_*), 0: it has left the window. `text` of a drop is the text, or
+    ! the paths of the files, one per line.
+    integer, parameter :: WIN_EV_DRAG = 18, WIN_EV_DROP = 19
+    integer, parameter :: WIN_DRAG_NOTHING = 0, WIN_DRAG_TEXT = 1, WIN_DRAG_FILES = 2
     integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
     integer, parameter :: WIN_CURSOR_DEFAULT = 0, WIN_CURSOR_TEXT = 1, WIN_CURSOR_POINTER = 2, &
         WIN_CURSOR_CROSSHAIR = 3, WIN_CURSOR_MOVE = 4, WIN_CURSOR_RESIZE_EW = 5, &
@@ -28,6 +34,6 @@ module fortwin_events
         integer :: codepoint = 0 ! the key's unshifted character, for shortcuts
         integer :: mods = 0 ! WIN_MOD_* held
         logical :: repeat = .false.
-        character(len=:), allocatable :: text ! UTF-8 of WIN_EV_TEXT, name of WIN_EV_LOOK
+        character(len=:), allocatable :: text ! UTF-8 of WIN_EV_TEXT and WIN_EV_DROP, name of WIN_EV_LOOK
     end type win_event_t
 end module fortwin_events

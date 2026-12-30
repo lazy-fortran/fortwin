@@ -31,11 +31,12 @@ module fortwin
         win_maximize, win_set_fullscreen, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
-        win_pop_open_file, win_set_menu, win_clipboard_html, win_metal_layer, win_uri_paths
+        win_pop_open_file, win_set_menu, win_clipboard_html, win_metal_layer, win_uri_paths, win_drag
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH, &
-        WIN_EV_MENU, WIN_EV_LOOK
+        WIN_EV_MENU, WIN_EV_LOOK, WIN_EV_DRAG, WIN_EV_DROP
+    public :: WIN_DRAG_NOTHING, WIN_DRAG_TEXT, WIN_DRAG_FILES
     public :: WIN_MOD_SHIFT, WIN_MOD_CTRL, WIN_MOD_ALT, WIN_MOD_META
     public :: WIN_CURSOR_DEFAULT, WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, &
         WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
@@ -743,6 +744,13 @@ contains
             ev%kind = WIN_EV_WHEEL
             ev%wheel_x = real(m%n(4)) / 100.0
             ev%wheel_y = real(m%n(5)) / 100.0
+        case ("over", "drop")
+            ev%kind = merge(WIN_EV_DRAG, WIN_EV_DROP, m%verb == "over")
+            ev%button = m%n(3)
+            if (m%verb == "drop") ev%text = m%text
+            ev%x = real(m%n(1))
+            ev%y = real(m%n(2))
+            return
         case default
             return
         end select
@@ -1373,6 +1381,19 @@ contains
         end if
         call own(win, win%a_primary, text)
     end subroutine win_primary_set
+
+    logical function win_drag(win, what, text) result(is_carried)
+        !! The pressed button of the pointer pulls this out of the window: a text
+        !! (WIN_DRAG_TEXT) or the paths of files, one per line (WIN_DRAG_FILES),
+        !! and WIN_DRAG_NOTHING gives it up. WIN_EV_DROP comes in the window where
+        !! the button is let go, which can be this one. .false.: only inside
+        !! fortdesk, a program can do no more than carry it within its window.
+        type(window_t), intent(inout) :: win
+        integer, intent(in) :: what
+        character(*), intent(in) :: text
+        is_carried = .false.
+        if (win%desk > 0) is_carried = desk_drag(win%desk, what, text)
+    end function win_drag
 
     function win_clipboard_get(win) result(text)
         type(window_t), intent(inout) :: win

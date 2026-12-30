@@ -21,7 +21,7 @@ module fortwin_desk
     implicit none
     private
     public :: desk_is_there, desk_open, desk_close, desk_tell, desk_next, desk_wait, desk_wake, &
-        desk_present, desk_paste
+        desk_present, desk_paste, desk_drag
 
     integer, parameter :: MOST_WINDOWS = 32, FRAMES = 3
     integer(int64), parameter :: SECOND = 1000000000_int64, MOMENT = SECOND / 10
@@ -30,7 +30,7 @@ module fortwin_desk
     type :: client_t
         logical :: used = .false., lost = .false.
         logical :: is_over = .false.                ! no desktop is coming back
-        integer :: id = 0
+        integer :: id = 0, version = 0
         ! For a desktop that has crashed and is there again: what this one was
         ! told, and the place of the window in words that only it understands
         character(len=:), allocatable :: title, place
@@ -303,6 +303,7 @@ contains
                 clients(k)%place = ""
             case ("welcome")
                 clients(k)%id = m%n(1)
+                clients(k)%version = m%n(3)
                 return
             case ("state")
                 clients(k)%is_hidden = iand(m%n(5), STATE_IS_SEEN) == 0
@@ -453,6 +454,14 @@ contains
         call file_close(file, ignored)
     end subroutine write_frame
 #endif
+
+    logical function desk_drag(k, what, text) result(is_carried)
+        !! Whether the desktop knows how to carry something to another window.
+        integer, intent(in) :: k, what
+        character(*), intent(in) :: text
+        is_carried = clients(k)%version >= 4 .and. .not. clients(k)%lost
+        if (is_carried) call desk_tell(k, "drag", [what], text)
+    end function desk_drag
 
     function desk_paste(k, which) result(text)
         !! What the desktop has on the clipboard (1) or as the selection (2).

@@ -26,7 +26,7 @@ program test_desk
     type(win_event_t) :: ev
     character(len=:), allocatable, save :: folder, seen
     integer(int8) :: pixels(4, 3, 2)
-    integer, save :: failures = 0
+    integer, save :: failures = 0, drag_version = 0
     integer :: k
     integer(int64) :: before, after, rate
 
@@ -73,9 +73,10 @@ program test_desk
     call expect(WIN_EV_CLOSE)
     call win_close(win)
     call background_wait(desktop)
-    call check(index(seen, "[open 3 2 3 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
+    call check(index(seen, "[open 3 2 4 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
         "[frame 1 3 2]=4[frame 2 3 2]=445 1 1[frame 3 3 2]=465 0 1[copy 1 two" // achar(10) // "lines][paste 1]") == 1, "all requests in their order: " // seen)
     call check_states()
+    call check_drag()
     call check_return()
     call network_close(listener, status)
     call folder_remove_tree(folder, status)
@@ -157,6 +158,67 @@ contains
         call network_close(c, s)
     end subroutine play_states
 
+    subroutine check_drag()
+        !! A text on its way out of the window and files that come in. A desktop
+        !! before version 4 carries nothing.
+        integer :: version
+        do version = 3, 4
+            drag_version = version
+            seen = ""
+            call background_start(desktop, play_drag, c_null_ptr)
+            call check(win_open(win, "Drag", 3, 2), "the window opens for a drag")
+            call check(win_drag(win, WIN_DRAG_TEXT, "a" // achar(10) // "b") .eqv. version == 4, "the desktop carries the text")
+            call win_set_title(win, "pulled")
+            if (version == 4) then
+                call expect(WIN_EV_DRAG)
+                call check(ev%button == WIN_DRAG_FILES .and. ev%x == 21.0 .and. ev%y == 22.0, "files above the window")
+                call expect(WIN_EV_DRAG)
+                call check(ev%button == WIN_DRAG_NOTHING, "they leave it")
+                call expect(WIN_EV_DROP)
+                call check(ev%button == WIN_DRAG_FILES .and. ev%x == 31.0 .and. ev%y == 32.0, "they are let go")
+                call check(ev%text == "/a b" // achar(10) // "/c", "their paths: " // ev%text)
+            end if
+            call expect(WIN_EV_CLOSE)
+            call win_close(win)
+            call background_wait(desktop)
+            call check(seen == trim(merge("[drag 1 a" // achar(10) // "b]", repeat(" ", 12), version == 4)), &
+                "what the desktop hears: " // seen)
+        end do
+    end subroutine check_drag
+
+    subroutine play_drag(context)
+        type(c_ptr), intent(in) :: context
+        type(connection_t) :: c
+        type(status_t) :: s
+        type(message_t) :: m
+        character(len=:), allocatable :: buffer, part
+        logical :: got, broken
+        associate (unused => context); end associate
+        buffer = ""
+        call network_accept(c, listener, s, limit=5000000000_int64)
+        do while (s%ok())
+            call wire_take(buffer, m, got, broken)
+            if (.not. got) then
+                call network_receive(c, part, s, limit=5000000000_int64)
+                if (len(part) == 0) exit
+                buffer = buffer // part
+                cycle
+            end if
+            select case (m%verb)
+            case ("open")
+                call network_send(c, wire_message("welcome", [7, 100, drag_version]) // &
+                    wire_message("state", [1, 3, 2, 100, STATE_IS_SEEN]), s)
+            case ("drag")
+                seen = seen // "[drag " // achar(48 + m%n(1)) // " " // m%text // "]"
+            case ("title")
+                if (drag_version == 4) call network_send(c, wire_message("over", [21, 22, 2]) // &
+                    wire_message("over", [0, 0, 0]) // wire_message("drop", [31, 32, 2], "/a b" // achar(10) // "/c"), s)
+                call network_send(c, wire_message("close"), s)
+            end select
+        end do
+        call network_close(c, s)
+    end subroutine play_drag
+
     subroutine check_return()
         !! The desktop crashes and is there again: the window goes back to its place.
         integer(int8) :: larger(4, 3, 5)
@@ -179,7 +241,7 @@ contains
         call expect(WIN_EV_CLOSE)
         call win_close(win)
         call background_wait(desktop)
-        call check(seen == "[open 3 Before][show 1 ][frame 1 60][open 3 Title][show 1 ][cursor 2 ][again 0 at 7 8]" // &
+        call check(seen == "[open 4 Before][show 1 ][frame 1 60][open 4 Title][show 1 ][cursor 2 ][again 0 at 7 8]" // &
             "[frame 1 24][frame 2 24]", "what both desktops hear: " // seen)
     end subroutine check_return
 
