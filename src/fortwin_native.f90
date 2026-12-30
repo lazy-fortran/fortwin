@@ -48,7 +48,7 @@ module fortwin_native
         integer(c_int32_t) :: id = 0
         integer :: width = 0, height = 0, mods = 0, cursor = WIN_CURSOR_DEFAULT
         real :: scale = 1.0
-        logical :: visible = .false., mapped = .false.
+        logical :: visible = .false., mapped = .false., hidden = .false.
     end type
     type, bind(C) :: native_event_t
         integer(c_int) :: kind, button, key, codepoint, mods, repeated

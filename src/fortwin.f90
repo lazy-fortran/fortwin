@@ -16,7 +16,7 @@ module fortwin
     use fortwin_xcb
     use fortwin_xkb
     use fortwin_events
-    use fortwin_wire, only: message_t
+    use fortwin_wire, only: message_t, STATE_HAS_KEYS, STATE_IS_SEEN
     use fortwin_desk
     use fortwin_screen
 #ifdef FORTWIN_FORTOS
@@ -53,6 +53,9 @@ module fortwin
         integer :: width = 0, height = 0, depth = 24
         real :: scale = 1.0
         logical :: mapped = .false., visible = .false.
+        ! Inside fortdesk: nobody can see it, so painting is of no use until
+        ! WIN_EV_EXPOSE. Elsewhere the system does not say so.
+        logical :: hidden = .false., has_keys = .false.
         ! The background the X server paints (-1: none), and whether a frame
         ! stands in for it until the window is mapped. The server tiles that
         ! frame over any larger area, such as a maximized window's.
@@ -676,6 +679,8 @@ contains
                 win%width = max(1, m%n(1))
                 win%height = max(1, m%n(2))
                 ev%kind = WIN_EV_RESIZE
+            case ("state")
+                call take_state(win, m%n)
             case ("focus")
                 ev%kind = merge(WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, m%n(1) /= 0)
             case ("leave")
@@ -698,6 +703,26 @@ contains
             if (ev%kind /= WIN_EV_NONE) call push(win, ev)
         end do
     end subroutine hear_desk
+
+    subroutine take_state(win, n)
+        !! Its number, width, height, scale and flags. Only what differs is an event.
+        type(window_t), intent(inout) :: win
+        integer, intent(in) :: n(6)
+        logical :: has_keys, was_hidden
+        has_keys = iand(n(5), STATE_HAS_KEYS) /= 0
+        was_hidden = win%hidden
+        win%hidden = iand(n(5), STATE_IS_SEEN) == 0
+        if (win%width /= n(2) .or. win%height /= n(3) .or. nint(100 * win%scale) /= n(4)) then
+            win%width = max(1, n(2))
+            win%height = max(1, n(3))
+            win%scale = real(max(25, n(4))) / 100.0
+            call push(win, win_event_t(kind=WIN_EV_RESIZE))
+        end if
+        if (was_hidden .and. .not. win%hidden) call push(win, win_event_t(kind=WIN_EV_EXPOSE))
+        if (has_keys .neqv. win%has_keys) &
+            call push(win, win_event_t(kind=merge(WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, has_keys)))
+        win%has_keys = has_keys
+    end subroutine take_state
 
     subroutine pointer_event(win, m, ev)
         type(window_t), intent(inout) :: win

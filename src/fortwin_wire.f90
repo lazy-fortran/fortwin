@@ -8,28 +8,36 @@ module fortwin_wire
     !!   title                     text: title
     !!   size W H                  a size it wants
     !!   show N, maximize, fullscreen N, cursor KIND
-    !!   frame K W H FIRST N       the file SOCKET-ID-K holds W x H pixels, RGBA8 from the top.
+    !!   frame K W H FIRST N STATE the file SOCKET-ID-K holds W x H pixels, RGBA8 from the top.
     !!                             It belongs to the desktop until `taken K`. Only the N lines
-    !!                             from FIRST (0: the top one) differ from the last frame, N = 0: all may
+    !!                             from FIRST (0: the top one) differ from the last frame, N = 0: all may.
+    !!                             It was painted for the state with this number, 0: not known
     !!   memory W H                only on FortOS, before the first frame and one of another size: the
     !!                             common memory that comes along takes the place of the three
     !!                             files, one behind the other. Frames before it belong to the old one
     !!   copy N, paste N           sets or asks for the clipboard (N = 1) or the selection (2)
     !! From the desktop:
     !!   welcome ID SCALE VERSION  SCALE in percent
-    !!   size W H, taken K, focus N, close, leave
+    !!   state N W H SCALE FLAGS   everything that decides about a picture, with a number that
+    !!                             grows. Flags are 1: it has the keys, 2: it can be seen
+    !!   taken K                   the picture has been shown. A window that cannot be seen gets
+    !!                             it when it is seen again, so there is no use in painting before
+    !!   size W H, focus N         instead of `state` before version 2, which knows no other scale
+    !!   close, leave
     !!   pointer X Y MODS, down B X Y MODS, up B X Y MODS
     !!   wheel X Y MODS DX DY      in hundredths of a step
     !!   key KEY CODEPOINT MODS REPEAT, text: what it types
     !!   clipboard N, text         the answer to paste
     !!   look, text                the name of the look the user has chosen, after `welcome` and
     !!                             whenever it changes. A window may keep its own
-    !! Version 0 is the original unversioned exchange. Version 1 has the same messages.
+    !! Version 0 is the original unversioned exchange. Version 1 has the same messages,
+    !! version 2 has `state`.
     implicit none
     private
     public :: message_t, wire_message, wire_take
 
-    integer, parameter, public :: WIRE_VERSION = 1
+    integer, parameter, public :: WIRE_VERSION = 2
+    integer, parameter, public :: STATE_HAS_KEYS = 1, STATE_IS_SEEN = 2
     character(len=*), parameter, public :: WIRE_SERVICE = "desk"    ! the name of the desktop on FortOS
     integer, parameter :: MOST = 64 * 1024 * 1024, LONGEST_LINE = 160
 

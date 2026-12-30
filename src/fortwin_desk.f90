@@ -16,7 +16,7 @@ module fortwin_desk
     use fortstd_system, only: file_t, file_open, file_close, file_write_from, file_remove, &
         OPEN_WRITE, CREATE_OR_EMPTY, CREATE_IF_MISSING
 #endif
-    use fortwin_wire, only: message_t, wire_message, wire_take, WIRE_VERSION, WIRE_SERVICE
+    use fortwin_wire, only: message_t, wire_message, wire_take, WIRE_VERSION, WIRE_SERVICE, STATE_IS_SEEN
     implicit none
     private
     public :: desk_is_there, desk_open, desk_close, desk_tell, desk_next, desk_wait, desk_wake, &
@@ -32,6 +32,8 @@ module fortwin_desk
         character(len=:), allocatable :: arrived
         type(message_t), allocatable :: kept(:)     ! came while something else was waited for
         logical :: lent(FRAMES) = .false.           ! the desktop still reads this frame
+        integer :: state = 0                        ! the last one that the program has heard of
+        logical :: is_hidden = .false.              ! by the last one that has come
         integer :: width = 0, height = 0            ! of the pictures in the files
         ! First and last line that changed since the last message, and since each file was written
         integer :: news(2) = 0, old(2, FRAMES) = 0
@@ -148,6 +150,7 @@ contains
         call fetch(0_int64)
         call take_kept(k, m, got)
         if (.not. got) call take(k, m, got)
+        if (got .and. m%verb == "state") clients(k)%state = m%n(1)
         lost = clients(k)%lost .and. .not. got
     end subroutine desk_next
 
@@ -224,6 +227,7 @@ contains
             call wire_take(clients(k)%arrived, m, got, broken)
             if (broken) clients(k)%lost = .true.
             if (.not. got) return
+            if (m%verb == "state") clients(k)%is_hidden = iand(m%n(5), STATE_IS_SEEN) == 0
             if (m%verb /= "taken") return
             if (m%n(1) >= 1 .and. m%n(1) <= FRAMES) clients(k)%lent(m%n(1)) = .false.
         end do
@@ -270,7 +274,7 @@ contains
     subroutine desk_present(k, pixels, areas)
         !! One more frame, of which these areas changed. Without a free file the
         !! desktop is slower than the program, which then waits for it, at most
-        !! a second.
+        !! a second. A window that cannot be seen keeps what changed for later.
         integer, intent(in) :: k, areas(:, :)
         integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
         integer :: lines(2), j
@@ -304,17 +308,18 @@ contains
                 clients(k)%kept = [clients(k)%kept, m]
             end do
             f = findloc(clients(k)%lent, .false., dim=1)
-            if (f > 0 .or. clients(k)%lost) exit
+            if (f > 0 .or. clients(k)%lost .or. clients(k)%is_hidden) exit
             call fetch(SECOND / 10)
         end do
-        if (f == 0 .or. clients(k)%lost) return
+        if (f == 0 .or. clients(k)%lost .or. clients(k)%is_hidden) return
         call write_frame(clients(k), f, clients(k)%old(:, f), pixels, status)
         if (.not. status%ok()) return
         clients(k)%lent(f) = .true.
         clients(k)%old(:, f) = 0
         lines = clients(k)%news
         clients(k)%news = 0
-        call desk_tell(k, "frame", [f, size(pixels, 2), size(pixels, 3), lines(1) - 1, lines(2) - lines(1) + 1])
+        call desk_tell(k, "frame", [f, size(pixels, 2), size(pixels, 3), lines(1) - 1, lines(2) - lines(1) + 1, &
+            clients(k)%state])
     end subroutine desk_present
 
 #ifdef FORTWIN_FORTOS
