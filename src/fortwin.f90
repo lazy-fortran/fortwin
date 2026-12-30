@@ -19,6 +19,9 @@ module fortwin
     use fortwin_wire, only: message_t
     use fortwin_desk
     use fortwin_screen
+#ifdef FORTWIN_FORTOS
+    use fortwin_layouts, only: layout_keysyms, LAYOUT_COLUMNS, LAST_KEYCODE
+#endif
     use fortwin_keys, only: keysym_to_ucs, compose_dead, dead_alone, is_dead_key, WIN_KEY_NONE, &
         WIN_KEY_SPACE, named_key
     implicit none
@@ -88,6 +91,9 @@ module fortwin
         logical :: needs_all = .true.
     end type window_t
 
+#ifdef FORTWIN_FORTOS
+    logical, save :: is_woken = .false.
+#else
     integer(c_int), save :: wake_fds(2) = -1
 
     interface
@@ -101,6 +107,7 @@ module fortwin
             integer(c_int), intent(in) :: area(4)
         end subroutine
     end interface
+#endif
 
     ! files dropped on the windows, for win_pop_open_file
     type, public :: dropped_t
@@ -109,6 +116,19 @@ module fortwin
     type(dropped_t), allocatable, save :: drops(:)
 
 contains
+#ifdef FORTWIN_FORTOS
+    subroutine xcb_pixels(connection, window, pixels, width, area, depth, background)
+        !! Never reached: no window there has an X server.
+        type(c_ptr), value :: connection
+        integer(c_int32_t), value :: window
+        integer(c_int8_t), intent(in) :: pixels(*)
+        integer(c_int), value :: width, depth, background
+        integer(c_int), intent(in) :: area(4)
+        associate (a => connection, b => window, c => pixels(1), d => width, e => depth, f => background, g => area)
+        end associate
+    end subroutine xcb_pixels
+
+#endif
     subroutine win_present_pixels(win, pixels, areas)
         !! Shows a frame. `areas` names what differs from the last one: x, y,
         !! width and height of each part, no part at all for the same frame.
@@ -272,7 +292,9 @@ contains
         win%has_xkb = xkb_open(win%xkb, win%conn)
         allocate (win%pending(16))
         win%xfd = xcb_get_file_descriptor(win%conn)
+#ifndef FORTWIN_FORTOS
         call open_wakes()
+#endif
         if (present(visible)) then
             if (visible) call win_set_visible(win, .true.)
         else
@@ -281,12 +303,14 @@ contains
         ok = xcb_flush(win%conn) > 0
     end function win_open
 
+#ifndef FORTWIN_FORTOS
     subroutine open_wakes()
         if (wake_fds(1) >= 0) return
         ! O_NONBLOCK | O_CLOEXEC
         if (c_pipe2(wake_fds, int(o'2004000', c_int)) /= 0) wake_fds = -1
     end subroutine open_wakes
 
+#endif
     subroutine open_elsewhere(win, title, width, height, ok)
         !! In the desktop, else as the whole screen.
         type(window_t), intent(inout) :: win
@@ -298,6 +322,19 @@ contains
         win%clipboard%text = ""
         win%primary%text = ""
         allocate (win%pending(16))
+#ifdef FORTWIN_FORTOS
+        ! Only the attempt shows whether there is a desktop
+        call desk_open(win%desk, title, win%width, win%height, win%scale)
+        ok = win%desk > 0
+        if (ok) return
+        ok = screen_open(win%width, win%height)
+        win%per_keycode = LAYOUT_COLUMNS
+        win%max_keycode = LAST_KEYCODE
+        win%level3_mask = 128
+        win%numlock_mask = 16
+        allocate (win%keysyms(LAYOUT_COLUMNS, win%min_keycode:LAST_KEYCODE))
+        win%keysyms = layout_keysyms(screen_is_german())
+#else
         if (desk_is_there()) then
             call desk_open(win%desk, title, win%width, win%height, win%scale)
             ok = win%desk > 0
@@ -307,6 +344,7 @@ contains
         win%has_xkb = xkb_open_named(win%xkb)
         ok = win%has_xkb
         if (ok) ok = screen_open(win%width, win%height)
+#endif
         win%on_screen = ok
         if (.not. ok) return
         ! As X toolkits choose it: twice as large from about 200 points per inch on
@@ -344,12 +382,16 @@ contains
     end subroutine win_close
 
     integer(c_int32_t) function getpid_c()
+#ifdef FORTWIN_FORTOS
+        getpid_c = 0
+#else
         interface
             integer(c_int) function c_getpid() bind(C, name="getpid")
                 import :: c_int
             end function
         end interface
         getpid_c = c_getpid()
+#endif
     end function getpid_c
 
     ! --- window properties --------------------------------------------------------
@@ -736,11 +778,21 @@ contains
         !! `timeout` seconds pass (negative: no limit).
         type(window_t), intent(inout) :: win
         real, intent(in) :: timeout
-        type(pollfd_t) :: fds(2)
-        integer(c_int) :: ms, n
+        integer(c_int) :: ms
         logical :: woken
+#ifndef FORTWIN_FORTOS
+        type(pollfd_t) :: fds(2)
+        integer(c_int) :: n
         type(c_ptr) :: p
+#endif
         if (win%npending > 0 .or. win%lost) return
+#ifdef FORTWIN_FORTOS
+        if (is_woken) then
+            is_woken = .false.
+            call push(win, win_event_t(kind=WIN_EV_WAKE))
+            return
+        end if
+#endif
         if (win%desk > 0) then
             call desk_wait(win%desk, timeout, woken)
             if (woken) call push(win, win_event_t(kind=WIN_EV_WAKE))
@@ -748,6 +800,9 @@ contains
         end if
         ms = -1
         if (timeout >= 0.0) ms = int(timeout * 1000.0, c_int)
+#ifdef FORTWIN_FORTOS
+        if (screen_wait(ms)) call push(win, win_event_t(kind=WIN_EV_WAKE))
+#else
         if (win%on_screen) then
             if (screen_wait(ms, wake_fds(1))) call drain_wakes(win)
             return
@@ -769,8 +824,10 @@ contains
         if (n > 0 .and. wake_fds(1) >= 0) then
             if (iand(int(fds(2)%revents), 1) /= 0) call drain_wakes(win)
         end if
+#endif
     end subroutine win_wait
 
+#ifndef FORTWIN_FORTOS
     subroutine drain_wakes(win)
         type(window_t), intent(inout) :: win
         integer(int8), target :: drain(64)
@@ -779,13 +836,18 @@ contains
         call push(win, win_event_t(kind=WIN_EV_WAKE))
     end subroutine drain_wakes
 
+#endif
     subroutine win_wake() bind(C)
         !! Ends a win_wait from any thread.
+#ifdef FORTWIN_FORTOS
+        is_woken = .true.
+#else
         integer(int8), target, save :: one(1) = 1
         call desk_wake()
         if (wake_fds(2) >= 0) then
             if (c_write(wake_fds(2), c_loc(one), 1_c_size_t) < 0) continue
         end if
+#endif
     end subroutine win_wake
 
     subroutine push(win, ev)
