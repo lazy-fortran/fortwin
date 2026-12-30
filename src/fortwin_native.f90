@@ -7,11 +7,12 @@ module fortwin_native
         win_wake, win_set_title, win_set_size, win_set_visible, win_set_background, &
         win_maximize, win_set_fullscreen, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
-        win_mods_down, win_time, win_send_key, win_pop_open_file, win_set_menu, win_clipboard_html
+        win_mods_down, win_time, win_send_key, win_pop_open_file, win_set_menu, win_clipboard_html, win_drag
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
         WIN_EV_TEXT, WIN_EV_LEAVE, WIN_EV_FOCUS_IN, WIN_EV_FOCUS_OUT, WIN_EV_WAKE, WIN_EV_PINCH, &
-        WIN_EV_MENU, WIN_EV_LOOK
+        WIN_EV_MENU, WIN_EV_LOOK, WIN_EV_DRAG, WIN_EV_DROP
+    public :: WIN_DRAG_NOTHING, WIN_DRAG_TEXT, WIN_DRAG_FILES
     public :: WIN_MOD_SHIFT, WIN_MOD_CTRL, WIN_MOD_ALT, WIN_MOD_META
     public :: WIN_CURSOR_DEFAULT, WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, &
         WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
@@ -24,7 +25,8 @@ module fortwin_native
         WIN_EV_LEAVE = 11, WIN_EV_FOCUS_IN = 12, WIN_EV_FOCUS_OUT = 13, WIN_EV_WAKE = 14, &
         WIN_EV_PINCH = 15
     ! An item of the window's menus (win_set_menu) was chosen; its tag is in `button`.
-    integer, parameter :: WIN_EV_MENU = 16, WIN_EV_LOOK = 17
+    integer, parameter :: WIN_EV_MENU = 16, WIN_EV_LOOK = 17, WIN_EV_DRAG = 18, WIN_EV_DROP = 19
+    integer, parameter :: WIN_DRAG_NOTHING = 0, WIN_DRAG_TEXT = 1, WIN_DRAG_FILES = 2
     integer, parameter :: WIN_MOD_SHIFT = 1, WIN_MOD_CTRL = 2, WIN_MOD_ALT = 4, WIN_MOD_META = 8
     integer, parameter :: WIN_CURSOR_DEFAULT = 0, WIN_CURSOR_TEXT = 1, WIN_CURSOR_POINTER = 2, &
         WIN_CURSOR_CROSSHAIR = 3, WIN_CURSOR_MOVE = 4, WIN_CURSOR_RESIZE_EW = 5, &
@@ -345,6 +347,13 @@ contains
             if (buf(k) == c_null_char) exit
             text = text // buf(k)
         end do
+    end function
+    logical function win_drag(win, what, text) result(is_carried)
+        !! Nothing leaves the window here yet: the program carries it within it.
+        type(window_t), intent(inout) :: win
+        integer, intent(in) :: what
+        character(*), intent(in) :: text
+        is_carried = .false.
     end function
     subroutine win_primary_set(win, text)
         type(window_t), intent(inout) :: win
