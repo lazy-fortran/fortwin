@@ -12,6 +12,8 @@ module fortwin_wire
     !!                             It belongs to the desktop until `taken K`. Only the N lines
     !!                             from FIRST (0: the top one) differ from the last frame, N = 0: all may.
     !!                             It was painted for the state with this number, 0: not known
+    !!   again, text               `place` from a desktop that has crashed, for the one after it. Comes
+    !!                             after `open` and `show`
     !!   memory W H                only on FortOS, before the first frame and one of another size: the
     !!                             common memory that comes along takes the place of the three
     !!                             files, one behind the other. Frames before it belong to the old one
@@ -22,6 +24,8 @@ module fortwin_wire
     !!                             grows. Flags are 1: it has the keys, 2: it can be seen
     !!   taken K                   the picture has been shown. A window that cannot be seen gets
     !!                             it when it is seen again, so there is no use in painting before
+    !!   place, text               where the window stands, in words of the desktop
+    !!   end                       the desktop ends and none comes after it
     !!   size W H, focus N         instead of `state` before version 2, which knows no other scale
     !!   close, leave
     !!   pointer X Y MODS, down B X Y MODS, up B X Y MODS
@@ -31,12 +35,12 @@ module fortwin_wire
     !!   look, text                the name of the look the user has chosen, after `welcome` and
     !!                             whenever it changes. A window may keep its own
     !! Version 0 is the original unversioned exchange. Version 1 has the same messages,
-    !! version 2 has `state`.
+    !! version 2 has `state`, version 3 has `place`, `again` and `end`.
     implicit none
     private
     public :: message_t, wire_message, wire_take
 
-    integer, parameter, public :: WIRE_VERSION = 2
+    integer, parameter, public :: WIRE_VERSION = 3
     integer, parameter, public :: STATE_HAS_KEYS = 1, STATE_IS_SEEN = 2
     character(len=*), parameter, public :: WIRE_SERVICE = "desk"    ! the name of the desktop on FortOS
     integer, parameter :: MOST = 64 * 1024 * 1024, LONGEST_LINE = 160

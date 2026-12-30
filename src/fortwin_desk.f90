@@ -6,6 +6,7 @@ module fortwin_desk
     use iso_c_binding, only: c_loc, c_f_pointer
     use iso_fortran_env, only: int8, int32, int64
     use fortstd_status, only: status_t
+    use fortstd_system, only: time_steady
     use fortstd_network, only: connection_t, network_connect_local, network_send, network_close
     use fortstd_program, only: queue_t, event_t, queue_open, queue_read, queue_wait, queue_wake, &
         queue_remove, EVENT_NONE, EVENT_DATA, EVENT_CLOSED
@@ -23,11 +24,18 @@ module fortwin_desk
         desk_present, desk_paste
 
     integer, parameter :: MOST_WINDOWS = 32, FRAMES = 3
-    integer(int64), parameter :: SECOND = 1000000000_int64
+    integer(int64), parameter :: SECOND = 1000000000_int64, MOMENT = SECOND / 10
+    integer(int64), parameter :: PATIENCE = 10 * SECOND     ! for a desktop that has crashed to be there again
 
     type :: client_t
         logical :: used = .false., lost = .false.
+        logical :: is_over = .false.                ! no desktop is coming back
         integer :: id = 0
+        ! For a desktop that has crashed and is there again: what this one was
+        ! told, and the place of the window in words that only it understands
+        character(len=:), allocatable :: title, place
+        integer :: shown = 0, cursor = 0
+        integer(int64) :: lost_at = 0
         type(connection_t) :: connection
         character(len=:), allocatable :: arrived
         type(message_t), allocatable :: kept(:)     ! came while something else was waited for
@@ -84,33 +92,76 @@ contains
         if (.not. is_open) call queue_open(queue, status)
         if (.not. is_open) is_open = status%ok()
         clients(k) = client_t()
-        associate (c => clients(k))
-            c%arrived = ""
-            allocate (c%kept(0))
-            call network_connect_local(c%connection, socket(), status, limit=5 * SECOND)
-            if (status%ok()) then
-                c%used = .true.
-                call queue_read(queue, c%connection, k, status)
-                call desk_tell(k, "open", [width, height, WIRE_VERSION], title)
-                call await(k, "welcome", m, got)
-                if (got .and. m%n(3) >= 0 .and. m%n(3) <= WIRE_VERSION) then
-                    c%id = m%n(1)
-                    scale = real(max(25, m%n(2))) / 100.0
-                    return
-                end if
+        clients(k)%title = title
+        clients(k)%place = ""
+        allocate (clients(k)%kept(0))
+        call connect(k, width, height, 5 * SECOND, clients(k)%used)
+        if (clients(k)%used) then
+            call await(k, "welcome", m, got)
+            if (got .and. m%n(3) >= 0 .and. m%n(3) <= WIRE_VERSION) then
+                scale = real(max(25, m%n(2))) / 100.0
+                return
             end if
-        end associate
+        end if
         call desk_close(k)
         k = 0
     end subroutine desk_open
 
+    subroutine connect(k, width, height, limit, works)
+        integer, intent(in) :: k, width, height
+        integer(int64), intent(in) :: limit
+        logical, intent(out) :: works
+        type(status_t) :: status
+        call network_connect_local(clients(k)%connection, socket(), status, limit=limit)
+        works = status%ok()
+        if (.not. works) return
+        clients(k)%arrived = ""
+        call queue_read(queue, clients(k)%connection, k, status)
+        call desk_tell(k, "open", [width, height, WIRE_VERSION], clients(k)%title)
+    end subroutine connect
+
+    subroutine look_for_desktop(k)
+        !! A desktop that has crashed is started again and gets the window back.
+        !! Without a place from it, it cannot do that.
+        integer, intent(in) :: k
+        logical :: works
+        associate (c => clients(k))
+            if (.not. c%lost .or. c%is_over) return
+            if (c%lost_at == 0) then
+                call leave(k)
+                c%lost_at = time_steady()
+                c%state = 0
+                c%is_hidden = .true.
+                c%kept = [c%kept, message_t("lost", 0, "")]
+            end if
+            c%is_over = len(c%place) == 0 .or. time_steady() - c%lost_at > PATIENCE
+            if (c%is_over) return
+            c%lost = .false.
+            call connect(k, 1, 1, MOMENT, works)
+            if (works) then
+                call desk_tell(k, "show", [c%shown])
+                call desk_tell(k, "cursor", [c%cursor])
+                call desk_tell(k, "again", text=c%place)
+            end if
+            c%lost = c%lost .or. .not. works
+            if (.not. c%lost) c%lost_at = 0
+        end associate
+    end subroutine look_for_desktop
+
     subroutine desk_close(k)
+        integer, intent(in) :: k
+        if (.not. clients(k)%used) return
+        if (clients(k)%lost_at == 0) call leave(k)
+        clients(k)%used = .false.
+    end subroutine desk_close
+
+    subroutine leave(k)
+        !! The connection and the pictures.
         integer, intent(in) :: k
         type(status_t) :: ignored
 #ifndef FORTWIN_FORTOS
         integer :: j
 #endif
-        if (.not. clients(k)%used) return
         call queue_remove(queue, k)
         call network_close(clients(k)%connection, ignored)
 #ifdef FORTWIN_FORTOS
@@ -120,8 +171,11 @@ contains
             if (clients(k)%id > 0) call file_remove(frame_name(clients(k)%id, j), ignored)
         end do
 #endif
-        clients(k)%used = .false.
-    end subroutine desk_close
+        clients(k)%id = 0
+        clients(k)%width = 0
+        clients(k)%height = 0
+        clients(k)%lent = .false.
+    end subroutine leave
 
     function frame_name(id, k) result(name)
         integer, intent(in) :: id, k
@@ -137,6 +191,14 @@ contains
         integer, intent(in), optional :: n(:)
         character(*), intent(in), optional :: text
         type(status_t) :: status
+        select case (verb)
+        case ("title")
+            clients(k)%title = text
+        case ("show")
+            clients(k)%shown = n(1)
+        case ("cursor")
+            clients(k)%cursor = n(1)
+        end select
         if (clients(k)%lost) return
         call network_send(clients(k)%connection, wire_message(verb, n, text), status, limit=5 * SECOND)
         if (.not. status%ok()) clients(k)%lost = .true.
@@ -150,8 +212,12 @@ contains
         call fetch(0_int64)
         call take_kept(k, m, got)
         if (.not. got) call take(k, m, got)
+        if (.not. got .and. clients(k)%lost) then
+            call look_for_desktop(k)
+            call take_kept(k, m, got)
+        end if
         if (got .and. m%verb == "state") clients(k)%state = m%n(1)
-        lost = clients(k)%lost .and. .not. got
+        lost = clients(k)%is_over .and. .not. got
     end subroutine desk_next
 
     subroutine desk_wait(k, timeout, woken)
@@ -171,14 +237,15 @@ contains
             ! draw the next one and get that back as well, without an end.
             call take(k, m, got)
             if (got) clients(k)%kept = [clients(k)%kept, m]
-            if (woken .or. clients(k)%lost .or. size(clients(k)%kept) > 0) return
-            if (timeout < 0.0) then
-                call fetch(-1_int64, woken)
-                cycle
+            if (clients(k)%lost) call look_for_desktop(k)
+            if (woken .or. clients(k)%is_over .or. size(clients(k)%kept) > 0) return
+            rest = -1
+            if (timeout >= 0.0) then
+                call system_clock(now)
+                rest = int(real(ending - now, kind(1d0)) / real(rate, kind(1d0)) * 1d9, int64)
+                if (rest <= 0) return
             end if
-            call system_clock(now)
-            rest = int(real(ending - now, kind(1d0)) / real(rate, kind(1d0)) * 1d9, int64)
-            if (rest <= 0) return
+            if (clients(k)%lost) rest = merge(MOMENT, min(rest, MOMENT), rest < 0)
             call fetch(rest, woken)
         end do
     end subroutine desk_wait
@@ -218,7 +285,7 @@ contains
     end subroutine fetch
 
     subroutine take(k, m, got)
-        !! `taken` is only news for desk_present and goes no further.
+        !! What only this module needs goes no further.
         integer, intent(in) :: k
         type(message_t), intent(out) :: m
         logical, intent(out) :: got
@@ -227,9 +294,22 @@ contains
             call wire_take(clients(k)%arrived, m, got, broken)
             if (broken) clients(k)%lost = .true.
             if (.not. got) return
-            if (m%verb == "state") clients(k)%is_hidden = iand(m%n(5), STATE_IS_SEEN) == 0
-            if (m%verb /= "taken") return
-            if (m%n(1) >= 1 .and. m%n(1) <= FRAMES) clients(k)%lent(m%n(1)) = .false.
+            select case (m%verb)
+            case ("taken")
+                if (m%n(1) >= 1 .and. m%n(1) <= FRAMES) clients(k)%lent(m%n(1)) = .false.
+            case ("place")
+                clients(k)%place = m%text
+            case ("end")
+                clients(k)%place = ""
+            case ("welcome")
+                clients(k)%id = m%n(1)
+                return
+            case ("state")
+                clients(k)%is_hidden = iand(m%n(5), STATE_IS_SEEN) == 0
+                return
+            case default
+                return
+            end select
         end do
     end subroutine take
 
@@ -258,7 +338,7 @@ contains
                 clients(k)%kept = [clients(k)%kept, m]
             end do
             if (clients(k)%lost) return
-            call fetch(SECOND / 10)
+            call fetch(MOMENT)
         end do
     end subroutine await
 
@@ -282,6 +362,7 @@ contains
         type(message_t) :: m
         logical :: got
         integer :: f, turns
+        if (clients(k)%lost) return
         lines = 0
         do j = 1, size(areas, 2)
             lines = span(lines, [areas(2, j) + 1, areas(2, j) + areas(4, j)])
@@ -294,6 +375,8 @@ contains
             clients(k)%width = size(pixels, 2)
             clients(k)%height = size(pixels, 3)
             lines = [1, clients(k)%height]
+            clients(k)%news = 0
+            clients(k)%old = 0
         end if
         clients(k)%news = span(clients(k)%news, lines)
         if (clients(k)%news(2) == 0) return
@@ -309,7 +392,7 @@ contains
             end do
             f = findloc(clients(k)%lent, .false., dim=1)
             if (f > 0 .or. clients(k)%lost .or. clients(k)%is_hidden) exit
-            call fetch(SECOND / 10)
+            call fetch(MOMENT)
         end do
         if (f == 0 .or. clients(k)%lost .or. clients(k)%is_hidden) return
         call write_frame(clients(k), f, clients(k)%old(:, f), pixels, status)
