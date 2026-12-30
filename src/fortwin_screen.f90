@@ -12,7 +12,8 @@ module fortwin_screen
     use fortstd_string, only: string_list_t
     use fortwin_xcb, only: pollfd_t, c_poll, c_read
 #endif
-    use fortwin_events, only: WIN_CURSOR_TEXT, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
+    use fortwin_events, only: WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, &
+        WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
     use fortwin_wire, only: message_t
     implicit none
     private
@@ -22,7 +23,7 @@ module fortwin_screen
     public :: screen_is_asked, screen_open, screen_close, screen_next, screen_wait, &
         screen_present, screen_cursor
 
-    integer, parameter :: POINTER_WIDTH = 12, POINTER_HEIGHT = 18
+    integer, parameter :: POINTER_WIDTH = 17, POINTER_HEIGHT = 22
 #ifdef FORTWIN_FORTOS
     integer(int64), parameter :: MOUSE_EVENT = 2_int64**48, MILLISECOND = 1000000_int64
     integer, parameter :: EXTENDED_KEYS(71:93) = [102, 103, 104, 0, 105, 0, 106, 0, 107, 108, 109, 110, 111, &
@@ -44,24 +45,40 @@ module fortwin_screen
     integer(int32), allocatable, save :: frame(:, :)            ! the last frame without it
     logical, allocatable, save :: is_old(:)     ! lines that the screen does not show yet
     integer, save :: px = 0, py = 0, shape = 0
-    integer, save :: shown_at = -1              ! line of the pointer on the screen, -1: none
+    integer, parameter :: NOWHERE = -1000
+    integer, save :: shown_at = NOWHERE         ! lines above the pointer on the screen
     logical, save :: has_pointer = .false.
     type(message_t), allocatable, save :: arrived(:)
 
-    character(len=POINTER_WIDTH), parameter :: ARROW(POINTER_HEIGHT) = [character(12) :: &
-        "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#", "#.......#", &
-        "#........#", "#.....#####", "#..#..#", "#.# #..#", "##  #..#", "#    #..#", &
-        "     #..#", "      ##", ""]
-    character(len=POINTER_WIDTH), parameter :: BEAM(POINTER_HEIGHT) = [character(12) :: &
-        "### ###", "#..#..#", "###.###", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", &
-        "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "###.###", "#..#..#", "### ###", ""]
-    character(len=POINTER_WIDTH), parameter :: WIDE(POINTER_HEIGHT) = [character(12) :: &
-        "", "", "", "", "  ##    ##", " #.#    #.#", "#..######..#", "#..........#", &
-        "#..######..#", " #.#    #.#", "  ##    ##", "", "", "", "", "", "", ""]
-    character(len=POINTER_WIDTH), parameter :: TALL(POINTER_HEIGHT) = [character(12) :: &
-        "    ###", "   #...#", "  #.....#", " #...#...#", "  ###.###", "    #.#", "    #.#", &
-        "    #.#", "    #.#", "    #.#", "    #.#", "    #.#", "  ###.###", " #...#...#", &
-        "  #.....#", "   #...#", "    ###", ""]
+    character(len=POINTER_WIDTH), parameter :: ARROW(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
+        "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#", "#.......#", "#........#", &
+        "#.....#####", "#..#..#", "#.# #..#", "##  #..#", "#    #..#", "     #..#", "      #..#", &
+        "      #..#", "       ##", "", "", ""]
+    character(len=POINTER_WIDTH), parameter :: BEAM(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
+        "### ###", "#..#..#", "###.###", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", &
+        "  #.#", "  #.#", "  #.#", "  #.#", "###.###", "#..#..#", "### ###", "", "", "", "", ""]
+    character(len=POINTER_WIDTH), parameter :: HAND(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
+        "    ##", "   #..#", "   #..#", "   #..#", "   #..#", "   #..###", "   #..#..##", " # #..#..#.##", &
+        "#.##..#..#.#.#", "#..#.........#", "#............#", " #...........#", " #...........#", &
+        "  #.........#", "  #.........#", "   #.......#", "   #.......#", "   #########", "", "", "", ""]
+    character(len=POINTER_WIDTH), parameter :: MOVE(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
+        "       ###", "      ##.##", "     ##...##", "     #.....#", "     ###.###", "  ###  #.#  ###", &
+        " ##.#  #.#  #.##", "##..####.####..##", "#...............#", "##..####.####..##", &
+        " ##.#  #.#  #.##", "  ###  #.#  ###", "     ###.###", "     #.....#", "     ##...##", &
+        "      ##.##", "       ###", "", "", "", "", ""]
+    character(len=POINTER_WIDTH), parameter :: CROSS(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
+        "       #.#", "       #.#", "       #.#", "       #.#", "       #.#", "       #.#", "       #.#", &
+        "########.########", ".................", "########.########", "       #.#", "       #.#", &
+        "       #.#", "       #.#", "       #.#", "       #.#", "       #.#", "", "", "", "", ""]
+    character(len=POINTER_WIDTH), parameter :: WIDE(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
+        "  ##    ##", " #.#    #.#", "#..######..#", "#..........#", "#..######..#", " #.#    #.#", &
+        "  ##    ##", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+    character(len=POINTER_WIDTH), parameter :: TALL(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
+        "    ###", "   #...#", "  #.....#", " #...#...#", "  ###.###", "    #.#", "    #.#", "    #.#", &
+        "    #.#", "    #.#", "    #.#", "    #.#", "  ###.###", " #...#...#", "  #.....#", "   #...#", &
+        "    ###", "", "", "", "", ""]
+    ! The dot of each shape that lies on the pointer, right and down of its first one, by WIN_CURSOR_*
+    integer, parameter :: MARK(2, 0:6) = reshape([0, 0, 3, 8, 4, 0, 8, 8, 8, 8, 6, 3, 5, 8], [2, 7])
 
 contains
 
@@ -115,7 +132,7 @@ contains
         allocate (frame(w, h), source=0_int32)
         allocate (arrived(0))
         allocate (is_old(h), source=.true.)
-        shown_at = -1
+        shown_at = NOWHERE
         px = w / 2
         py = h / 2
         has_pointer = .false.
@@ -385,7 +402,7 @@ contains
 
     subroutine screen_cursor(kind)
         integer, intent(in) :: kind
-        if (kind == shape) return
+        if (kind == shape .or. kind < 0 .or. kind > ubound(MARK, 2)) return
         shape = kind
         if (allocated(frame)) call show()
     end subroutine screen_cursor
@@ -395,14 +412,14 @@ contains
         !! it is now among them.
         integer :: y, first
         call touch_pointer(shown_at)
-        shown_at = -1
-        if (has_pointer) shown_at = py
+        shown_at = NOWHERE
+        if (has_pointer) shown_at = py - MARK(2, shape)
         call touch_pointer(shown_at)
         first = 0
         do y = 1, height
             if (is_old(y)) then
                 shown(:, y) = frame(:, y)
-                if (has_pointer .and. y > py .and. y <= py + POINTER_HEIGHT) call add_pointer(shown(:, y), y - py)
+                if (y > shown_at .and. y <= shown_at + POINTER_HEIGHT) call add_pointer(shown(:, y), y - shown_at)
                 if (first == 0) first = y
             else if (first > 0) then
                 call send(first, y - 1)
@@ -415,7 +432,7 @@ contains
 
     subroutine touch_pointer(top)
         integer, intent(in) :: top
-        if (top >= 0) is_old(top + 1:min(height, top + POINTER_HEIGHT)) = .true.
+        is_old(max(1, top + 1):min(height, top + POINTER_HEIGHT)) = .true.
     end subroutine touch_pointer
 
     subroutine add_pointer(line, row)
@@ -423,17 +440,20 @@ contains
         integer, intent(in) :: row
         character(len=POINTER_WIDTH) :: dots
         integer :: k, x, left
-        left = px
+        left = px - MARK(1, shape)
         select case (shape)
         case (WIN_CURSOR_TEXT)
             dots = BEAM(row)
-            left = px - 3
+        case (WIN_CURSOR_POINTER)
+            dots = HAND(row)
+        case (WIN_CURSOR_CROSSHAIR)
+            dots = CROSS(row)
+        case (WIN_CURSOR_MOVE)
+            dots = MOVE(row)
         case (WIN_CURSOR_RESIZE_EW)
             dots = WIDE(row)
-            left = px - 6
         case (WIN_CURSOR_RESIZE_NS)
             dots = TALL(row)
-            left = px - 5
         case default
             dots = ARROW(row)
         end select
