@@ -78,6 +78,7 @@ program test_desk
     call check_states()
     call check_drag()
     call check_return()
+    call check_two_windows()
     call network_close(listener, status)
     call folder_remove_tree(folder, status)
     if (failures > 0) error stop 1
@@ -118,6 +119,59 @@ contains
         call background_wait(desktop)
         call check(seen == "[1 of 1][2 of 2][title][9 of 4]", "the pictures and their states: " // seen)
     end subroutine check_states
+
+    subroutine check_two_windows()
+        !! Who waits for one window hears at once of a letter for the other.
+        type(window_t) :: second
+        integer(int64) :: before, after, rate
+        logical :: has_come
+        call background_start(desktop, play_two_windows, c_null_ptr)
+        call check(win_open(win, "One", 3, 2) .and. win_open(second, "Two", 3, 2), "two windows open")
+        call expect(WIN_EV_FOCUS_OUT)
+        call win_wait(second, 0.2)
+        do while (win_next_event(second, ev))        ! its first state
+        end do
+        call system_clock(before, rate)
+        call win_wait(win, 5.0)
+        call system_clock(after)
+        call check(real(after - before) / real(rate) < 3.0, "a letter for the other window ends the wait")
+        has_come = .false.
+        do while (win_next_event(second, ev))
+            has_come = has_come .or. ev%kind == WIN_EV_TEXT
+        end do
+        call check(has_come, "and that window has it")
+        call system_clock(before)
+        call win_wait(win, 0.3)
+        call system_clock(after)
+        call check(real(after - before) / real(rate) > 0.25, "nothing more ends the next wait")
+        call win_close(second)
+        call win_close(win)
+        call background_wait(desktop)
+    end subroutine check_two_windows
+
+    subroutine play_two_windows(context)
+        type(c_ptr), intent(in) :: context
+        type(connection_t) :: c(2)
+        type(status_t) :: s
+        integer :: k
+        character(len=:), allocatable :: part
+        associate (unused => context); end associate
+        do k = 1, 2
+            call network_accept(c(k), listener, s, limit=5000000000_int64)
+            call network_send(c(k), wire_message("welcome", [6 + k, 100, 2]) // &
+                wire_message("state", [1, 640, 480, 100, STATE_HAS_KEYS + STATE_IS_SEEN]), s)
+        end do
+        call network_send(c(1), wire_message("state", [2, 640, 480, 100, STATE_IS_SEEN]), s)
+        call time_sleep(1000000000_int64)
+        call network_send(c(2), wire_message("key", [0, 252, 0, 0], "ü"), s)
+        do k = 1, 2
+            do
+                call network_receive(c(k), part, s, limit=8000000000_int64)
+                if (len(part) == 0) exit
+            end do
+            call network_close(c(k), s)
+        end do
+    end subroutine play_two_windows
 
     subroutine play_states(context)
         type(c_ptr), intent(in) :: context

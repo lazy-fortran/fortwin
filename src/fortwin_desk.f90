@@ -221,8 +221,9 @@ contains
     end subroutine desk_next
 
     subroutine desk_wait(k, timeout, woken)
-        !! Until something arrives for a window, another thread calls desk_wake
-        !! or `timeout` seconds have passed (negative: no limit).
+        !! Until something arrives for this window or another one of the
+        !! program, another thread calls desk_wake or `timeout` seconds have
+        !! passed (negative: no limit).
         integer, intent(in) :: k
         real, intent(in) :: timeout
         logical, intent(out) :: woken
@@ -239,6 +240,7 @@ contains
             if (got) clients(k)%kept = [clients(k)%kept, m]
             if (clients(k)%lost) call look_for_desktop(k)
             if (woken .or. clients(k)%is_over .or. size(clients(k)%kept) > 0) return
+            if (others_have_news(k)) return
             rest = -1
             if (timeout >= 0.0) then
                 call system_clock(now)
@@ -249,6 +251,22 @@ contains
             call fetch(rest, woken)
         end do
     end subroutine desk_wait
+
+    logical function others_have_news(k) result(answer)
+        !! Only what nobody has seen yet, so a program that leaves the messages
+        !! of a window alone still waits for the next one.
+        integer, intent(in) :: k
+        type(message_t) :: m
+        logical :: got
+        integer :: j
+        answer = .false.
+        do j = 1, MOST_WINDOWS
+            if (j == k .or. .not. clients(j)%used .or. .not. allocated(clients(j)%kept)) cycle
+            call take(j, m, got)
+            if (got) clients(j)%kept = [clients(j)%kept, m]
+            answer = answer .or. got
+        end do
+    end function others_have_news
 
     subroutine desk_wake()
         type(status_t) :: ignored
