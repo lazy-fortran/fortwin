@@ -220,7 +220,7 @@ contains
             drag_version = version
             seen = ""
             call background_start(desktop, play_drag, c_null_ptr)
-            call check(win_open(win, "Drag", 3, 2), "the window opens for a drag")
+            call check(win_open(win, "Drag", 3, 2), "the window opens, however late the desktop answers")
             call check(win_drag(win, WIN_DRAG_TEXT, "a" // achar(10) // "b") .eqv. version == 4, "the desktop carries the text")
             call win_set_title(win, "pulled")
             if (version == 4) then
@@ -260,6 +260,8 @@ contains
             end if
             select case (m%verb)
             case ("open")
+                ! Longer than the program waits for a single answer: a busy desktop has just begun
+                if (drag_version == 4) call time_sleep(6000000000_int64)
                 call network_send(c, wire_message("welcome", [7, 100, drag_version]) // &
                     wire_message("state", [1, 3, 2, 100, STATE_IS_SEEN]), s)
             case ("drag")

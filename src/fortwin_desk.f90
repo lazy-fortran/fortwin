@@ -97,7 +97,8 @@ contains
         allocate (clients(k)%kept(0))
         call connect(k, width, height, 5 * SECOND, clients(k)%used)
         if (clients(k)%used) then
-            call await(k, "welcome", m, got)
+            ! A desktop that has just begun reads its fonts first, which may take any time
+            call await(k, "welcome", m, got, huge(1))
             if (got .and. m%n(3) >= 0 .and. m%n(3) <= WIRE_VERSION) then
                 scale = real(max(25, m%n(2))) / 100.0
                 return
@@ -342,14 +343,16 @@ contains
         clients(k)%kept = clients(k)%kept(2:)
     end subroutine take_kept
 
-    subroutine await(k, verb, m, got)
+    subroutine await(k, verb, m, got, moments)
         !! The first message with this verb. The others are kept in their order.
+        !! None if the desktop has gone, or after so many tenths of a second.
         integer, intent(in) :: k
         character(*), intent(in) :: verb
         type(message_t), intent(out) :: m
         logical, intent(out) :: got
+        integer, intent(in) :: moments
         integer :: turns
-        do turns = 1, 50
+        do turns = 1, moments
             do
                 call take(k, m, got)
                 if (.not. got) exit
@@ -488,7 +491,7 @@ contains
         type(message_t) :: m
         logical :: got
         call desk_tell(k, "paste", [which])
-        call await(k, "clipboard", m, got)
+        call await(k, "clipboard", m, got, 50)
         text = ""
         if (got) text = m%text
     end function desk_paste
