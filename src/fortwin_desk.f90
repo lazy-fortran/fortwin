@@ -424,6 +424,9 @@ contains
 #ifdef FORTWIN_FORTOS
             call renew_memory(clients(k), size(pixels, 2), size(pixels, 3), status)
             if (.not. status%ok()) return
+#else
+            ! For the Linux layer of FortOS, which makes the files itself and has to know their size
+            call desk_tell(k, "memory", [size(pixels, 2), size(pixels, 3)])
 #endif
             clients(k)%width = size(pixels, 2)
             clients(k)%height = size(pixels, 3)

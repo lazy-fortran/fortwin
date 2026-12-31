@@ -25,6 +25,7 @@ program test_desk
     type(window_t) :: win
     type(win_event_t) :: ev
     character(len=:), allocatable, save :: folder, seen
+    integer, volatile, save :: frames_read = 0
     integer(int8) :: pixels(4, 3, 2)
     integer, save :: failures = 0, drag_version = 0
     integer :: k
@@ -167,6 +168,10 @@ contains
         end do
         tall(:, :, 65) = 7_int8
         call win_present_pixels(win, tall, reshape([0, 64, 2, 1], [4, 1]))
+        do k = 1, 5000                                          ! the files go with the window
+            if (frames_read == 7) exit
+            call time_sleep(1000000_int64)
+        end do
         call win_close(win)
         call background_wait(desktop)
         call check(seen == "[0 100 1111 1 1 1 1][0 100 1001 2 1 1 2][0 100 1001 3 1 1 3][0 100 1001 4 1 1 4]" // &
@@ -202,6 +207,7 @@ contains
                 iachar(content(8 * 99 + 1:8 * 99 + 1))
             seen = seen // trim(line)
             frames = frames + 1
+            frames_read = frames
             if (frames >= 3) call network_send(c, wire_message("taken", [modulo(frames, 3) + 1]), s)
         end do
         call network_close(c, s)
@@ -355,8 +361,8 @@ contains
         call expect(WIN_EV_CLOSE)
         call win_close(win)
         call background_wait(desktop)
-        call check(seen == "[open 4 Before][show 1 ][frame 1 60][open 4 Title][show 1 ][cursor 2 ][again 0 at 7 8]" // &
-            "[frame 1 24][frame 2 24]", "what both desktops hear: " // seen)
+        call check(seen == "[open 4 Before][show 1 ][memory 3 ][frame 1 60][open 4 Title][show 1 ][cursor 2 ][again 0 at 7 8]" // &
+            "[memory 3 ][frame 1 24][frame 2 24]", "what both desktops hear: " // seen)
     end subroutine check_return
 
     subroutine play_crash(context)
