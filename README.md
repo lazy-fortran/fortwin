@@ -42,3 +42,10 @@ fo test --all        # or: fpm test; starts its own Xvfb unless FORTWIN_TEST_DIS
 
 The window test runs on an Xvfb it starts itself and exchanges selections with
 a second X client in its own process (`test/clip_peer.f90`).
+
+## Next step: pictures on the graphics card
+
+A window in fortdesk hands over its picture in main memory today. It will also be able to pass a handle on a picture that lies on the graphics card, together with a number that says when the picture is finished.
+fortdesk gives each picture back when it no longer reads it. A program that draws with the processor changes nothing.
+
+Done when a window at 3840 x 2160 changes 60 times a second without a copy through main memory, and the way through main memory still passes its tests.
