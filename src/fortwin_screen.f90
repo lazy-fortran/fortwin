@@ -41,8 +41,7 @@ module fortwin_screen
     integer, save :: ndevices = 0
 #endif
     integer, save :: width = 0, height = 0, stride = 0
-    integer(int32), allocatable, target, save :: shown(:, :)    ! as in the memory of the screen, with pointer
-    integer(int32), allocatable, save :: frame(:, :)            ! the last frame without it
+    integer(int32), allocatable, target, save :: frame(:, :)    ! the last one, in the colours of the screen, without pointer
     integer, allocatable, save :: old(:, :)     ! first and last dot of each line that the screen does not show yet, 0: none
     integer, save :: px = 0, py = 0, shape = 0
     integer, parameter :: NOWHERE = -1000
@@ -100,7 +99,7 @@ contains
         ok = .false.
         w = 0
         h = 0
-        if (allocated(shown)) return
+        if (allocated(frame)) return
         dimensions = system_call(46, 2_int64, 1_int64)
         if (dimensions == 0) return
         w = int(ibits(dimensions, 0, 16))
@@ -128,7 +127,6 @@ contains
 #endif
         width = w
         height = h
-        allocate (shown(w, h), source=-1_int32)
         allocate (frame(w, h), source=0_int32)
         allocate (arrived(0))
         allocate (old(2, h))
@@ -177,7 +175,7 @@ contains
     subroutine screen_close()
 #ifdef FORTWIN_FORTOS
         integer(int64) :: ignored
-        if (allocated(shown)) ignored = system_call(46, 2_int64, 0_int64)
+        if (allocated(frame)) ignored = system_call(46, 2_int64, 0_int64)
 #else
         type(status_t) :: ignored
         integer :: k
@@ -187,7 +185,7 @@ contains
         end do
         ndevices = 0
 #endif
-        if (allocated(shown)) deallocate (shown, frame, arrived, old)
+        if (allocated(frame)) deallocate (frame, arrived, old)
     end subroutine screen_close
 
     ! --- input --------------------------------------------------------------------
@@ -411,7 +409,9 @@ contains
 
     subroutine show()
         !! Sends what is new, where the pointer was and where it is now among it.
-        integer :: now(3), y, first
+        !! The pointer is in the frame only meanwhile.
+        integer :: now(3), y, first, left, right, top, bottom
+        integer(int32) :: under(POINTER_WIDTH, POINTER_HEIGHT)
         now = NOWHERE
         if (has_pointer) now = [px - MARK(1, shape), py - MARK(2, shape), shape]
         if (any(now /= shown_at)) then
@@ -419,12 +419,16 @@ contains
             call touch(now(1), now(2), POINTER_WIDTH, POINTER_HEIGHT)
         end if
         shown_at = now
+        left = max(1, now(1) + 1)
+        right = min(width, now(1) + POINTER_WIDTH)
+        top = max(1, now(2) + 1)
+        bottom = min(height, now(2) + POINTER_HEIGHT)
+        do y = top, bottom
+            under(:right - left + 1, y - top + 1) = frame(left:right, y)
+            call add_pointer(frame(:, y), y - now(2))
+        end do
         first = 0
         do y = 1, height
-            if (old(2, y) > 0) then
-                shown(old(1, y):old(2, y), y) = frame(old(1, y):old(2, y), y)
-                if (y > now(2) .and. y <= now(2) + POINTER_HEIGHT) call add_pointer(shown(:, y), y - now(2))
-            end if
             ! Whole lines go together
             if (old(1, y) == 1 .and. old(2, y) == width) then
                 if (first == 0) first = y
@@ -435,6 +439,9 @@ contains
             if (old(2, y) > 0) call write_pixels(old(1, y), y, 4_int64 * (old(2, y) - old(1, y) + 1))
         end do
         if (first > 0) call send(first, height)
+        do y = top, bottom
+            frame(left:right, y) = under(:right - left + 1, y - top + 1)
+        end do
         old = 0
     end subroutine show
 
@@ -506,9 +513,9 @@ contains
 #endif
         offset = int(row - 1, int64)*stride + 4 * (dot - 1)
 #ifdef FORTWIN_FORTOS
-        ignored = system_call(47, 2_int64, transfer(c_loc(shown(dot, row)), 0_int64), offset, bytes)
+        ignored = system_call(47, 2_int64, transfer(c_loc(frame(dot, row)), 0_int64), offset, bytes)
 #else
-        call file_write_from(screen, offset, c_loc(shown(dot, row)), bytes, ignored)
+        call file_write_from(screen, offset, c_loc(frame(dot, row)), bytes, ignored)
 #endif
     end subroutine write_pixels
 end module fortwin_screen

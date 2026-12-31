@@ -24,7 +24,7 @@ slow = { tests = ["test_fortwin"] }
 cpp.suffixes = ["f90"]
 
 [dependencies]
-fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "6ecef9d0ccc33817b6fc8398061ef749d118e2e1" }
+fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "4a5692868d1cf2e279aa5e3b9e01747ed76a7e2c" }
 
 [features]
 platform.macos.preprocess.cpp.macros = ["__APPLE__"]
