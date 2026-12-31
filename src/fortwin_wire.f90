@@ -8,10 +8,13 @@ module fortwin_wire
     !!   title                     text: title
     !!   size W H                  a size it wants
     !!   show N, maximize, fullscreen N, cursor KIND
-    !!   frame K W H FIRST N STATE the file SOCKET-ID-K holds W x H pixels, RGBA8 from the top.
+    !!   frame K W H FIRST N STATE, text: strips
+    !!                             the file SOCKET-ID-K holds W x H pixels, RGBA8 from the top.
     !!                             It belongs to the desktop until `taken K`. Only the N lines
     !!                             from FIRST (0: the top one) differ from the last frame, N = 0: all may.
-    !!                             It was painted for the state with this number, 0: not known
+    !!                             It was painted for the state with this number, 0: not known.
+    !!                             Strips have a letter for every WIRE_STRIP lines from the top. Of the
+    !!                             N lines only those in strips with "1" may differ, without a text all
     !!   again, text               `place` from a desktop that has crashed, for the one after it. Comes
     !!                             after `open` and `show`
     !!   memory W H                only on FortOS, before the first frame and one of another size: the
@@ -46,6 +49,7 @@ module fortwin_wire
     public :: message_t, wire_message, wire_take
 
     integer, parameter, public :: WIRE_VERSION = 4
+    integer, parameter, public :: WIRE_STRIP = 32
     integer, parameter, public :: STATE_HAS_KEYS = 1, STATE_IS_SEEN = 2
     integer, parameter, public :: DRAG_TEXT = 1, DRAG_FILES = 2
     character(len=*), parameter, public :: WIRE_SERVICE = "desk"    ! the name of the desktop on FortOS
