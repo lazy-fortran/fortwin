@@ -17,9 +17,10 @@ module fortwin_wire
     !!                             N lines only those in strips with "1" may differ, without a text all
     !!   again, text               `place` from a desktop that has crashed, for the one after it. Comes
     !!                             after `open` and `show`
-    !!   memory W H                only on FortOS, before the first frame and one of another size: the
+    !!   memory W H                before the first frame and one of another size. On FortOS the
     !!                             common memory that comes along takes the place of the three
     !!                             files, one behind the other. Frames before it belong to the old one
+    !!                             Elsewhere it only tells the size of the files
     !!   copy N, paste N           sets or asks for the clipboard (N = 1) or the selection (2)
     !!   drag N, text              the pressed button of the pointer pulls this out of the window: a text
     !!                             (N = 1) or the paths of files, one per line (2). 0: no longer
