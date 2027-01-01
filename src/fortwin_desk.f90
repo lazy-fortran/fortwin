@@ -3,7 +3,7 @@ module fortwin_desk
     !! server: a local connection for each window, named by the environment
     !! variable FORTDESK, and three files with its last frames. On FortOS a
     !! service of the kernel and common memory.
-    use iso_c_binding, only: c_loc, c_f_pointer
+    use iso_c_binding, only: c_loc, c_f_pointer, c_ptr, c_null_ptr
     use iso_fortran_env, only: int8, int32, int64
     use fortstd_status, only: status_t
     use fortstd_system, only: time_steady
@@ -18,21 +18,19 @@ module fortwin_desk
         OPEN_WRITE, CREATE_OR_EMPTY, CREATE_IF_MISSING
 #endif
     use fortwin_wire, only: message_t, wire_message, wire_take, WIRE_VERSION, WIRE_SERVICE, WIRE_SQUARE, &
-        STATE_IS_SEEN, wire_mark, wire_strips
+        STATE_IS_SEEN, wire_strips
+    use fortwin_changes, only: change_t, add_area, next_part, bring_rest
     implicit none
     private
     public :: desk_is_there, desk_open, desk_close, desk_tell, desk_next, desk_wait, desk_wake, &
         desk_present, desk_paste, desk_drag
+#ifdef FORTWIN_FORTOS
+    public :: desk_has_frame, desk_frame_place, desk_frame_done
+#endif
 
     integer, parameter :: MOST_WINDOWS = 32, FRAMES = 3
     integer(int64), parameter :: SECOND = 1000000000_int64, MOMENT = SECOND / 10
     integer(int64), parameter :: PATIENCE = 10 * SECOND     ! for a desktop that has crashed to be there again
-
-    type :: change_t
-        !! A letter in one line and the status line below leave most between them as it was.
-        integer :: lines(2) = 0                     ! first and last one, 0: none
-        integer, allocatable :: spans(:, :)         ! the first and last changed square of each strip
-    end type change_t
 
     type :: client_t
         logical :: used = .false., lost = .false.
@@ -53,6 +51,8 @@ module fortwin_desk
         type(change_t) :: news, old(FRAMES)         ! since the last message, and since each file was written
 #ifdef FORTWIN_FORTOS
         type(shared_memory_t) :: memory
+        integer :: last = 0                         ! the frame that has all that was painted so far, 0: none
+        integer :: next = 0                         ! the one that is being painted
 #endif
     end type client_t
 
@@ -173,6 +173,7 @@ contains
         call network_close(clients(k)%connection, ignored)
 #ifdef FORTWIN_FORTOS
         if (clients(k)%width > 0) call shared_close(clients(k)%memory, ignored)
+        clients(k)%last = 0
 #else
         do j = 1, FRAMES
             if (clients(k)%id > 0) call file_remove(frame_name(clients(k)%id, j), ignored)
@@ -370,88 +371,69 @@ contains
         end do
     end subroutine await
 
-    pure subroutine add_area(change, area, height)
-        type(change_t), intent(inout) :: change
-        integer, intent(in) :: area(4), height
-        if (any(area(3:) < 1)) return
-        if (change%lines(2) == 0) then
-            if (allocated(change%spans)) deallocate (change%spans)
-            allocate (change%spans(2, (height + WIRE_SQUARE - 1) / WIRE_SQUARE), source=0)
-        end if
-        call wire_mark(change%spans, area)
-        change%lines = span(change%lines, [area(2) + 1, area(2) + area(4)])
-    end subroutine add_area
-
-    pure subroutine next_part(change, width, lines, columns)
-        !! From the lines before to the next ones that changed, in these
-        !! columns, 0 behind the last. Neighbours that changed in the same
-        !! columns come together.
-        type(change_t), intent(in) :: change
-        integer, intent(in) :: width
-        integer, intent(inout) :: lines(2)
-        integer, intent(out) :: columns(2)
-        integer :: first, last
-        first = (lines(2) + WIRE_SQUARE - 1) / WIRE_SQUARE + 1
-        lines = 0
-        columns = 0
-        if (change%lines(2) == 0) return
-        do while (first <= size(change%spans, 2))
-            if (change%spans(1, first) > 0) exit
-            first = first + 1
-        end do
-        if (first > size(change%spans, 2)) return
-        last = first
-        do while (last < size(change%spans, 2))
-            if (any(change%spans(:, last + 1) /= change%spans(:, first))) exit
-            last = last + 1
-        end do
-        lines = [max(change%lines(1), (first - 1) * WIRE_SQUARE + 1), min(change%lines(2), last * WIRE_SQUARE)]
-        columns = [(change%spans(1, first) - 1) * WIRE_SQUARE + 1, min(width, change%spans(2, first) * WIRE_SQUARE)]
-    end subroutine next_part
-
-    pure function span(a, b) result(lines)
-        !! From the first to the last line of both, 0 0: none.
-        integer, intent(in) :: a(2), b(2)
-        integer :: lines(2)
-        lines = [min(a(1), b(1)), max(a(2), b(2))]
-        if (a(2) == 0) lines = b
-        if (b(2) == 0) lines = a
-    end function span
-
     subroutine desk_present(k, pixels, areas)
-        !! One more frame, of which these areas changed. Without a free file the
-        !! desktop is slower than the program, which then waits for it, at most
-        !! a second. A window that cannot be seen keeps what changed for later.
+        !! One more frame, of which these areas changed. A window that cannot be
+        !! seen keeps what changed for later.
         integer, intent(in) :: k, areas(:, :)
         integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
-        integer :: j
-        type(change_t) :: now
         type(status_t) :: status
-        type(message_t) :: m
-        logical :: got
-        integer :: f, turns
-        if (clients(k)%lost) return
-        if (clients(k)%width /= size(pixels, 2) .or. clients(k)%height /= size(pixels, 3)) then
+        integer :: f
+        call take_news(k, size(pixels, 2), size(pixels, 3), areas)
+        if (clients(k)%news%lines(2) == 0) return
+        f = free_frame(k)
+        if (f == 0 .or. clients(k)%width /= size(pixels, 2) .or. clients(k)%height /= size(pixels, 3)) return
+        call write_frame(clients(k), f, clients(k)%old(f), pixels, status)
+        if (status%ok()) call send_frame(k, f)
+    end subroutine desk_present
+
+    subroutine take_news(k, width, height, areas)
+        !! In the next frame, which has this size, these areas differ from the last one.
+        integer, intent(in) :: k, width, height, areas(:, :)
 #ifdef FORTWIN_FORTOS
-            call renew_memory(clients(k), size(pixels, 2), size(pixels, 3), status)
+        type(status_t) :: status
+#endif
+        integer :: j
+        if (clients(k)%lost) return
+        if (clients(k)%width /= width .or. clients(k)%height /= height) then
+#ifdef FORTWIN_FORTOS
+            call renew_memory(clients(k), width, height, status)
             if (.not. status%ok()) return
 #else
             ! For the Linux layer of FortOS, which makes the files itself and has to know their size
-            call desk_tell(k, "memory", [size(pixels, 2), size(pixels, 3)])
+            call desk_tell(k, "memory", [width, height])
 #endif
-            clients(k)%width = size(pixels, 2)
-            clients(k)%height = size(pixels, 3)
+            clients(k)%width = width
+            clients(k)%height = height
             clients(k)%news = change_t()
             do j = 1, FRAMES
                 clients(k)%old(j) = change_t()
             end do
-            call note([0, 0, clients(k)%width, clients(k)%height])
+            call note([0, 0, width, height])
         else
             do j = 1, size(areas, 2)
                 call note(areas(:, j))
             end do
         end if
-        if (clients(k)%news%lines(2) == 0) return
+    contains
+        subroutine note(area)
+            integer, intent(in) :: area(4)
+            integer :: i
+            call add_area(clients(k)%news, area, height)
+            do i = 1, FRAMES
+                call add_area(clients(k)%old(i), area, height)
+            end do
+        end subroutine note
+    end subroutine take_news
+
+    integer function free_frame(k) result(f)
+        !! 0: there is none. Then the desktop is slower than the program, which
+        !! waits for it, at most a second, or nobody sees the window.
+        integer, intent(in) :: k
+        type(message_t) :: m
+        logical :: got
+        integer :: turns
+        f = 0
+        if (clients(k)%lost) return
         do turns = 1, 10
             call fetch(0_int64)
             do
@@ -463,26 +445,61 @@ contains
             if (f > 0 .or. clients(k)%lost .or. clients(k)%is_hidden) exit
             call fetch(MOMENT)
         end do
-        if (f == 0 .or. clients(k)%lost .or. clients(k)%is_hidden) return
-        call write_frame(clients(k), f, clients(k)%old(f), pixels, status)
-        if (.not. status%ok()) return
+        if (clients(k)%lost .or. clients(k)%is_hidden) f = 0
+    end function free_frame
+
+    subroutine send_frame(k, f)
+        integer, intent(in) :: k, f
+        type(change_t) :: now
         clients(k)%lent(f) = .true.
         clients(k)%old(f) = change_t()
         now = clients(k)%news
         clients(k)%news = change_t()
-        call desk_tell(k, "frame", [f, size(pixels, 2), size(pixels, 3), now%lines(1) - 1, &
+        call desk_tell(k, "frame", [f, clients(k)%width, clients(k)%height, now%lines(1) - 1, &
             now%lines(2) - now%lines(1) + 1, clients(k)%state], wire_strips(now%spans, clients(k)%version))
-    contains
-        subroutine note(area)
-            integer, intent(in) :: area(4)
-            integer :: i
-            call add_area(clients(k)%news, area, clients(k)%height)
-            do i = 1, FRAMES
-                call add_area(clients(k)%old(i), area, clients(k)%height)
-            end do
-        end subroutine note
-    end subroutine desk_present
+#ifdef FORTWIN_FORTOS
+        clients(k)%last = f
+#endif
+    end subroutine send_frame
 
+#ifdef FORTWIN_FORTOS
+    logical function desk_has_frame(k, width, height) result(answer)
+        !! There is a last frame of this size, so the next one only needs what changes.
+        integer, intent(in) :: k, width, height
+        answer = clients(k)%last > 0 .and. .not. clients(k)%lost .and. clients(k)%width == width .and. &
+            clients(k)%height == height
+    end function desk_has_frame
+
+    subroutine desk_frame_place(k, width, height, areas, place)
+        !! Where the program paints these areas of its next frame, all the rest is
+        !! there. Null: nothing changed, or nobody sees it, and then it has no
+        !! last frame any more.
+        integer, intent(in) :: k, width, height, areas(:, :)
+        type(c_ptr), intent(out) :: place
+        integer(int32), pointer, contiguous :: frames_of(:, :, :)
+        integer :: f
+        place = c_null_ptr
+        call take_news(k, width, height, areas)
+        if (clients(k)%news%lines(2) == 0) return
+        f = free_frame(k)
+        clients(k)%next = f
+        if (f == 0 .or. clients(k)%width /= width .or. clients(k)%height /= height) then
+            clients(k)%last = 0
+            return
+        end if
+        call c_f_pointer(clients(k)%memory%address, frames_of, [width, height, FRAMES])
+        if (clients(k)%last > 0 .and. clients(k)%last /= f) call bring_rest(clients(k)%old(f), &
+            areas, frames_of(:, :, clients(k)%last), frames_of(:, :, f))
+        place = c_loc(frames_of(1, 1, f))
+    end subroutine desk_frame_place
+
+    subroutine desk_frame_done(k)
+        integer, intent(in) :: k
+        if (clients(k)%next > 0) call send_frame(k, clients(k)%next)
+        clients(k)%next = 0
+    end subroutine desk_frame_done
+
+#endif
 #ifdef FORTWIN_FORTOS
     subroutine renew_memory(c, width, height, status)
         type(client_t), intent(inout) :: c
@@ -491,6 +508,7 @@ contains
         type(status_t) :: ignored
         if (c%width > 0) call shared_close(c%memory, ignored)
         c%width = 0
+        c%last = 0
         call shared_create(c%memory, 4_int64 * FRAMES * width * height, "frames", status)
         if (.not. status%ok()) return
         call network_send(c%connection, wire_message("memory", [width, height]), status, limit=5 * SECOND, &

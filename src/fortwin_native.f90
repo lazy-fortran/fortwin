@@ -17,6 +17,7 @@ module fortwin_native
     public :: WIN_CURSOR_DEFAULT, WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, &
         WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
 
+    public :: win_lends_frames, win_has_frame, win_frame_place, win_frame_done
     public :: win_present_pixels, win_native_handle, win_metal_layer
     integer, parameter, public :: native_host_abi = 1
     integer, parameter :: WIN_EV_NONE = 0, WIN_EV_CLOSE = 1, WIN_EV_RESIZE = 2, &
@@ -287,6 +288,33 @@ contains
         win%cursor = k
         call fw_cursor(win%conn, int(k, c_int))
     end subroutine
+    ! Memory of the next frame that the system shows: only the desktop of FortOS has it
+    logical function win_lends_frames(win) result(answer)
+        type(window_t), intent(in) :: win
+        associate (unused => win); end associate
+        answer = .false.
+    end function win_lends_frames
+
+    logical function win_has_frame(win, width, height) result(answer)
+        type(window_t), intent(in) :: win
+        integer, intent(in) :: width, height
+        associate (a => win, b => width, c => height); end associate
+        answer = .false.
+    end function win_has_frame
+
+    subroutine win_frame_place(win, width, height, areas, place)
+        type(window_t), intent(inout) :: win
+        integer, intent(in) :: width, height, areas(:, :)
+        type(c_ptr), intent(out) :: place
+        associate (a => win, b => width, c => height, d => areas); end associate
+        place = c_null_ptr
+    end subroutine win_frame_place
+
+    subroutine win_frame_done(win)
+        type(window_t), intent(in) :: win
+        associate (unused => win); end associate
+    end subroutine win_frame_done
+
     subroutine win_present_pixels(win, pixels, areas)
         type(window_t), intent(inout) :: win
         integer(c_int8_t), intent(in) :: pixels(:,:,:)
