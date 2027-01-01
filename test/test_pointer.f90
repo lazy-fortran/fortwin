@@ -2,7 +2,7 @@ program test_pointer
     !! A screen that got only what changed shows the same as one painted anew:
     !! the frame, and the pointer above it.
     use iso_fortran_env, only: int8, int32
-    use fortwin_pointer, only: pointer_open, pointer_frame, pointer_move
+    use fortwin_pointer, only: pointer_open, pointer_frame, pointer_strip, pointer_move
     implicit none
     integer, parameter :: W = 90, H = 70, SPARE = 6, STEPS = 2000
     integer(int8) :: pixels(4, W, H)
@@ -33,7 +33,13 @@ program test_pointer
                 areas(:, k) = [int(r(1) * W) - 5, int(r(2) * H) - 5, int(r(3) * 40), int(r(4) * 40)]
                 call paint(areas(:, k), int(r(5:7) * 256))
             end do
-            call pointer_frame(points(:W, :), pixels, areas)
+            if (r(8) < 0.5) then
+                call pointer_frame(points(:W, :), pixels, areas)
+            else
+                do k = 0, H - 1, 16
+                    call pointer_strip(points(:W, :), pixels(:, :, k + 1:min(H, k + 16)), k, areas)
+                end do
+            end if
         end if
         call check()
     end do

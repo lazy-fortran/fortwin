@@ -8,7 +8,7 @@ module fortwin_pointer
         WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
     implicit none
     private
-    public :: pointer_open, pointer_frame, pointer_move
+    public :: pointer_open, pointer_frame, pointer_strip, pointer_move
 
     integer, parameter :: POINTER_WIDTH = 17, POINTER_HEIGHT = 22
     integer, save :: left = 0, top = 0, shown = -1     ! dots left of the pointer, lines above it, and its shape, -1: none
@@ -57,7 +57,7 @@ contains
         integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
         integer, intent(in) :: areas(:, :)
         integer(int32), pointer, contiguous :: dots(:, :)
-        integer :: k, x, y, x0, x1, y0, y1
+        integer :: k, y, x0, x1, y0, y1
         if (size(pixels) == 0) return
         call c_f_pointer(c_loc(pixels), dots, [size(pixels, 2), size(pixels, 3)])
         do k = 1, size(areas, 2)
@@ -65,19 +65,45 @@ contains
             x1 = min(size(points, 1), size(dots, 1), areas(1, k) + areas(3, k))
             y0 = max(1, areas(2, k) + 1)
             y1 = min(size(points, 2), size(dots, 2), areas(2, k) + areas(4, k))
-            !$omp parallel do private(x)
+            !$omp parallel do
             do y = y0, y1
-                if (shown >= 0 .and. y > top .and. y <= top + POINTER_HEIGHT .and. x0 <= left + POINTER_WIDTH .and. x1 > left) then
-                    call cover(points(:, y), dots(:, y), x0, x1, y - top)
-                    cycle
-                end if
-                do x = x0, x1
-                    points(x, y) = colour(dots(x, y))
-                end do
+                call line(points(:, y), dots(:, y), x0, x1, y)
             end do
             !$omp end parallel do
         end do
     end subroutine pointer_frame
+
+    subroutine pointer_strip(points, pixels, above, areas)
+        !! The same with the lines of a frame that come after `above` others.
+        integer(int32), intent(inout) :: points(:, :)
+        integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
+        integer, intent(in) :: above, areas(:, :)
+        integer(int32), pointer, contiguous :: dots(:, :)
+        integer :: k, y, x0, x1
+        if (size(pixels) == 0) return
+        call c_f_pointer(c_loc(pixels), dots, [size(pixels, 2), size(pixels, 3)])
+        do k = 1, size(areas, 2)
+            x0 = max(1, areas(1, k) + 1)
+            x1 = min(size(points, 1), size(dots, 1), areas(1, k) + areas(3, k))
+            do y = max(above, 0, areas(2, k)) + 1, min(size(points, 2), above + size(dots, 2), areas(2, k) + areas(4, k))
+                call line(points(:, y), dots(:, y - above), x0, x1, y)
+            end do
+        end do
+    end subroutine pointer_strip
+
+    subroutine line(points, dots, x0, x1, y)
+        integer(int32), intent(inout), contiguous :: points(:)
+        integer(int32), intent(in), contiguous :: dots(:)
+        integer, intent(in) :: x0, x1, y
+        integer :: x
+        if (shown >= 0 .and. y > top .and. y <= top + POINTER_HEIGHT .and. x0 <= left + POINTER_WIDTH .and. x1 > left) then
+            call cover(points, dots, x0, x1, y - top)
+            return
+        end if
+        do x = x0, x1
+            points(x) = colour(dots(x))
+        end do
+    end subroutine line
 
     subroutine pointer_move(points, px, py, shape, areas)
         !! `areas` are the two that are different then.

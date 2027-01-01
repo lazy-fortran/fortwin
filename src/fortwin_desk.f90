@@ -511,7 +511,7 @@ contains
         c%last = 0
         call shared_create(c%memory, 4_int64 * FRAMES * width * height, "frames", status)
         if (.not. status%ok()) return
-        call network_send(c%connection, wire_message("memory", [width, height]), status, limit=5 * SECOND, &
+        call network_send(c%connection, wire_message("memory", [width, height, 1]), status, limit=5 * SECOND, &
             memory=c%memory)
         if (status%ok()) return
         call shared_close(c%memory, ignored)
