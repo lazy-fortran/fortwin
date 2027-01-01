@@ -74,10 +74,12 @@ program test_desk
     call expect(WIN_EV_CLOSE)
     call win_close(win)
     call background_wait(desktop)
-    call check(index(seen, "[open 3 2 4 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
+    call check(index(seen, "[open 3 2 5 First title][show 1][frame 1 3 2]=1[frame 2 3 2]=2[frame 3 3 2]=3" // &
         "[frame 1 3 2]=4[frame 2 3 2]=445 1 1[frame 3 3 2]=465 0 1[copy 1 two" // achar(10) // "lines][paste 1]") == 1, "all requests in their order: " // seen)
     call check_states()
     call check_strips()
+    call check_squares()
+    call check_spans()
     call check_drag()
     call check_return()
     call check_two_windows()
@@ -178,8 +180,65 @@ contains
             "[0 100 1001 5 1 1 5][0 100 1001 6 1 1 6][64 1 0010 6 1 7 6]", "only strips with changes: " // seen)
     end subroutine check_strips
 
+    subroutine check_squares()
+        !! Of a wide window only the squares of the lines that differ travel.
+        integer(int8), target :: wide(4, 200, 40)
+        type(window_t) :: win
+        integer :: k
+        seen = ""
+        frames_read = 0
+        call background_start(desktop, play_squares, c_null_ptr)
+        call check(win_open(win, "Squares", 200, 40), "a wide window")
+        wide = 1_int8
+        call win_present_pixels(win, wide)
+        do k = 2, 6
+            wide(:, 70, 35) = int(k, int8)
+            wide(:, 90, 36) = int(k, int8)
+            if (k > 3) wide(:, 10, 35) = 9_int8             ! nobody is told, once each file is whole
+            call win_present_pixels(win, wide, reshape([69, 34, 1, 1, 89, 35, 1, 1], [4, 2]))
+        end do
+        wide(:, 200, 1) = 7_int8
+        call win_present_pixels(win, wide, reshape([199, 0, 1, 1], [4, 1]))
+        do k = 1, 5000
+            if (frames_read == 7) exit
+            call time_sleep(1000000_int64)
+        end do
+        call win_close(win)
+        call background_wait(desktop)
+        call check(seen == "[001007001007 1 1 1 1][000000003003 2 2 1 1][000000003003 3 3 1 1][000000003003 4 4 1 1]" // &
+            "[000000003003 5 5 1 1][000000003003 6 6 1 1][007007000000 6 6 1 7]", "only squares with changes: " // seen)
+    end subroutine check_squares
+
+    subroutine check_spans()
+        !! What one side writes the other one reads, and nonsense means everything.
+        integer :: spans(2, 3)
+        spans = 0
+        call wire_mark(spans, [40, 31, 100, 2])
+        call check(all(spans == reshape([2, 5, 2, 5, 0, 0], [2, 3])), "an area marks all squares it touches")
+        call wire_mark(spans, [0, 0, 1, 1])
+        call wire_mark(spans, [0, 70, 0, 5])
+        call check(all(spans == reshape([1, 5, 2, 5, 0, 0], [2, 3])), "areas add up, an empty one adds nothing")
+        call check(all(wire_spans(wire_strips(spans, 5), 96, 5) == spans), "squares come back")
+        call check(wire_strips(spans, 4) == "110", "an older desktop hears of strips")
+        call check(all(wire_spans("110", 96, 4) == reshape([1, 4095, 1, 4095, 0, 0], [2, 3])), "and an older window tells them")
+        call check(all(wire_spans("00500200x001", 96, 5) == reshape([1, 4095, 1, 4095, 1, 4095], [2, 3])), &
+            "a strip without two sensible numbers may differ")
+    end subroutine check_spans
+
+    subroutine play_squares(context)
+        type(c_ptr), intent(in) :: context
+        associate (unused => context); end associate
+        call play_frames(5)
+    end subroutine play_squares
+
     subroutine play_strips(context)
         type(c_ptr), intent(in) :: context
+        associate (unused => context); end associate
+        call play_frames(1)
+    end subroutine play_strips
+
+    subroutine play_frames(version)
+        integer, intent(in) :: version
         type(connection_t) :: c
         type(status_t) :: s
         type(message_t) :: m
@@ -187,7 +246,6 @@ contains
         character(len=60) :: line
         logical :: got, broken
         integer :: frames
-        associate (unused => context); end associate
         frames = 0
         buffer = ""
         call network_accept(c, listener, s, limit=5000000000_int64)
@@ -199,19 +257,31 @@ contains
                 buffer = buffer // part
                 cycle
             end if
-            if (m%verb == "open") call network_send(c, wire_message("welcome", [8, 100, 1]), s)
+            if (m%verb == "open") call network_send(c, wire_message("welcome", [8, 100, version]), s)
             if (m%verb /= "frame") cycle
             call file_read_all(folder // "/desk-8-" // achar(48 + m%n(1)), content, s)
-            write (line, '("[", i0, 1x, i0, 1x, a, 4(1x, i0), "]")') m%n(4:5), m%text, &
+            if (version >= 5) then
+                write (line, '("[", a, 4(1x, i0), "]")') m%text, iachar(content(at(70, 35):at(70, 35))), &
+                    iachar(content(at(90, 36):at(90, 36))), iachar(content(at(10, 35):at(10, 35))), &
+                    iachar(content(at(200, 1):at(200, 1)))
+            else
+                write (line, '("[", i0, 1x, i0, 1x, a, 4(1x, i0), "]")') m%n(4:5), m%text, &
                 iachar(content(1:1)), iachar(content(8 * 39 + 1:8 * 39 + 1)), iachar(content(8 * 64 + 1:8 * 64 + 1)), &
                 iachar(content(8 * 99 + 1:8 * 99 + 1))
+            end if
             seen = seen // trim(line)
             frames = frames + 1
             frames_read = frames
             if (frames >= 3) call network_send(c, wire_message("taken", [modulo(frames, 3) + 1]), s)
         end do
         call network_close(c, s)
-    end subroutine play_strips
+    end subroutine play_frames
+
+    pure integer function at(x, y)
+        !! In the file of a window 200 pixels wide.
+        integer, intent(in) :: x, y
+        at = 4 * (200 * (y - 1) + x - 1) + 1
+    end function at
 
     subroutine play_two_windows(context)
         type(c_ptr), intent(in) :: context
@@ -361,7 +431,7 @@ contains
         call expect(WIN_EV_CLOSE)
         call win_close(win)
         call background_wait(desktop)
-        call check(seen == "[open 4 Before][show 1 ][memory 3 ][frame 1 60][open 4 Title][show 1 ][cursor 2 ][again 0 at 7 8]" // &
+        call check(seen == "[open 5 Before][show 1 ][memory 3 ][frame 1 60][open 5 Title][show 1 ][cursor 2 ][again 0 at 7 8]" // &
             "[memory 3 ][frame 1 24][frame 2 24]", "what both desktops hear: " // seen)
     end subroutine check_return
 

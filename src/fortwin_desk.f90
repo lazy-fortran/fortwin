@@ -17,7 +17,8 @@ module fortwin_desk
     use fortstd_system, only: file_t, file_open, file_close, file_write_from, file_remove, &
         OPEN_WRITE, CREATE_OR_EMPTY, CREATE_IF_MISSING
 #endif
-    use fortwin_wire, only: message_t, wire_message, wire_take, WIRE_VERSION, WIRE_SERVICE, WIRE_STRIP, STATE_IS_SEEN
+    use fortwin_wire, only: message_t, wire_message, wire_take, WIRE_VERSION, WIRE_SERVICE, WIRE_SQUARE, &
+        STATE_IS_SEEN, wire_mark, wire_strips
     implicit none
     private
     public :: desk_is_there, desk_open, desk_close, desk_tell, desk_next, desk_wait, desk_wake, &
@@ -30,7 +31,7 @@ module fortwin_desk
     type :: change_t
         !! A letter in one line and the status line below leave most between them as it was.
         integer :: lines(2) = 0                     ! first and last one, 0: none
-        character(len=:), allocatable :: strips     ! as in the message `frame`
+        integer, allocatable :: spans(:, :)         ! the first and last changed square of each strip
     end type change_t
 
     type :: client_t
@@ -369,33 +370,43 @@ contains
         end do
     end subroutine await
 
-    pure subroutine add_lines(change, lines, height)
+    pure subroutine add_area(change, area, height)
         type(change_t), intent(inout) :: change
-        integer, intent(in) :: lines(2), height
-        integer :: first, last
-        if (lines(2) < lines(1)) return
-        if (change%lines(2) == 0) change%strips = repeat("0", (height + WIRE_STRIP - 1) / WIRE_STRIP)
-        first = (lines(1) - 1) / WIRE_STRIP + 1
-        last = (lines(2) - 1) / WIRE_STRIP + 1
-        change%strips(first:last) = repeat("1", last - first + 1)
-        change%lines = span(change%lines, lines)
-    end subroutine add_lines
+        integer, intent(in) :: area(4), height
+        if (any(area(3:) < 1)) return
+        if (change%lines(2) == 0) then
+            if (allocated(change%spans)) deallocate (change%spans)
+            allocate (change%spans(2, (height + WIRE_SQUARE - 1) / WIRE_SQUARE), source=0)
+        end if
+        call wire_mark(change%spans, area)
+        change%lines = span(change%lines, [area(2) + 1, area(2) + area(4)])
+    end subroutine add_area
 
-    pure subroutine next_part(change, lines)
-        !! From the lines before to the next ones that changed, both 0 behind the last.
+    pure subroutine next_part(change, width, lines, columns)
+        !! From the lines before to the next ones that changed, in these
+        !! columns, 0 behind the last. Neighbours that changed in the same
+        !! columns come together.
         type(change_t), intent(in) :: change
+        integer, intent(in) :: width
         integer, intent(inout) :: lines(2)
+        integer, intent(out) :: columns(2)
         integer :: first, last
-        first = lines(2) / WIRE_STRIP + 1
-        if (modulo(lines(2), WIRE_STRIP) /= 0) first = first + 1
+        first = (lines(2) + WIRE_SQUARE - 1) / WIRE_SQUARE + 1
         lines = 0
-        if (first > len(change%strips)) return
-        last = index(change%strips(first:), "1")
-        if (last == 0) return
-        first = first + last - 1
-        last = index(change%strips(first:), "0")
-        last = merge(len(change%strips), first + last - 2, last == 0)
-        lines = [max(change%lines(1), (first - 1) * WIRE_STRIP + 1), min(change%lines(2), last * WIRE_STRIP)]
+        columns = 0
+        if (change%lines(2) == 0) return
+        do while (first <= size(change%spans, 2))
+            if (change%spans(1, first) > 0) exit
+            first = first + 1
+        end do
+        if (first > size(change%spans, 2)) return
+        last = first
+        do while (last < size(change%spans, 2))
+            if (any(change%spans(:, last + 1) /= change%spans(:, first))) exit
+            last = last + 1
+        end do
+        lines = [max(change%lines(1), (first - 1) * WIRE_SQUARE + 1), min(change%lines(2), last * WIRE_SQUARE)]
+        columns = [(change%spans(1, first) - 1) * WIRE_SQUARE + 1, min(width, change%spans(2, first) * WIRE_SQUARE)]
     end subroutine next_part
 
     pure function span(a, b) result(lines)
@@ -434,10 +445,10 @@ contains
             do j = 1, FRAMES
                 clients(k)%old(j) = change_t()
             end do
-            call note([1, clients(k)%height])
+            call note([0, 0, clients(k)%width, clients(k)%height])
         else
             do j = 1, size(areas, 2)
-                call note([areas(2, j) + 1, areas(2, j) + areas(4, j)])
+                call note(areas(:, j))
             end do
         end if
         if (clients(k)%news%lines(2) == 0) return
@@ -460,14 +471,14 @@ contains
         now = clients(k)%news
         clients(k)%news = change_t()
         call desk_tell(k, "frame", [f, size(pixels, 2), size(pixels, 3), now%lines(1) - 1, &
-            now%lines(2) - now%lines(1) + 1, clients(k)%state], now%strips)
+            now%lines(2) - now%lines(1) + 1, clients(k)%state], wire_strips(now%spans, clients(k)%version))
     contains
-        subroutine note(lines)
-            integer, intent(in) :: lines(2)
+        subroutine note(area)
+            integer, intent(in) :: area(4)
             integer :: i
-            call add_lines(clients(k)%news, lines, clients(k)%height)
+            call add_area(clients(k)%news, area, clients(k)%height)
             do i = 1, FRAMES
-                call add_lines(clients(k)%old(i), lines, clients(k)%height)
+                call add_area(clients(k)%old(i), area, clients(k)%height)
             end do
         end subroutine note
     end subroutine desk_present
@@ -496,15 +507,15 @@ contains
         integer(int8), intent(in), contiguous, target :: pixels(:, :, :)
         type(status_t), intent(out) :: status
         integer(int32), pointer, contiguous :: from(:, :), to(:, :, :)
-        integer :: y, lines(2)
+        integer :: y, lines(2), columns(2)
         call c_f_pointer(c_loc(pixels), from, [size(pixels, 2), size(pixels, 3)])
         call c_f_pointer(c%memory%address, to, [size(pixels, 2), size(pixels, 3), FRAMES])
         lines = 0
         do
-            call next_part(change, lines)
+            call next_part(change, size(from, 1), lines, columns)
             if (lines(2) == 0) exit
             do y = lines(1), lines(2)
-                to(:, y, f) = from(:, y)
+                to(columns(1):columns(2), y, f) = from(columns(1):columns(2), y)
             end do
         end do
     end subroutine write_frame
@@ -517,17 +528,29 @@ contains
         type(status_t), intent(out) :: status
         type(file_t) :: file
         type(status_t) :: ignored
-        integer :: how, lines(2)
+        integer :: how, lines(2), columns(2), at_once, y, wide
         how = CREATE_IF_MISSING
-        if (all(change%lines == [1, c%height]) .and. verify(change%strips, "1") == 0) how = CREATE_OR_EMPTY
+        wide = size(pixels, 2)
+        lines = 0
+        call next_part(change, wide, lines, columns)
+        if (all(lines == [1, c%height]) .and. all(columns == [1, wide])) how = CREATE_OR_EMPTY
         call file_open(file, frame_name(c%id, f), OPEN_WRITE, status, creation=how)
         if (.not. status%ok()) return
         lines = 0
         do while (status%ok())
-            call next_part(change, lines)
+            call next_part(change, wide, lines, columns)
             if (lines(2) == 0) exit
-            call file_write_from(file, 4_int64 * size(pixels, 2) * (lines(1) - 1), c_loc(pixels(1, 1, lines(1))), &
-                4_int64 * size(pixels, 2) * (lines(2) - lines(1) + 1), status)
+            ! A call for each line costs less than what it leaves out, unless that is little
+            at_once = 1
+            if (4 * (columns(2) - columns(1) + 1) > wide) then
+                columns = [1, wide]
+                at_once = lines(2) - lines(1) + 1
+            end if
+            do y = lines(1), lines(2), at_once
+                call file_write_from(file, 4_int64 * (int(wide, int64) * (y - 1) + columns(1) - 1), &
+                    c_loc(pixels(1, columns(1), y)), 4_int64 * (columns(2) - columns(1) + 1) * at_once, status)
+                if (.not. status%ok()) exit
+            end do
         end do
         call file_close(file, ignored)
     end subroutine write_frame

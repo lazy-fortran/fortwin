@@ -13,8 +13,11 @@ module fortwin_wire
     !!                             It belongs to the desktop until `taken K`. Only the N lines
     !!                             from FIRST (0: the top one) differ from the last frame, N = 0: all may.
     !!                             It was painted for the state with this number, 0: not known.
-    !!                             Strips have a letter for every WIRE_STRIP lines from the top. Of the
-    !!                             N lines only those in strips with "1" may differ, without a text all
+    !!                             Strips tell for every WIRE_SQUARE lines from the top in which
+    !!                             columns of the N lines something may differ, without a text in all.
+    !!                             They are two numbers of three hexadecimal digits, the first and the
+    !!                             last WIRE_SQUARE columns, counted from 1, and 000000 is none. Before
+    !!                             version 5 they are one letter, "1" for a change in any column
     !!   again, text               `place` from a desktop that has crashed, for the one after it. Comes
     !!                             after `open` and `show`
     !!   memory W H                before the first frame and one of another size. On FortOS the
@@ -44,13 +47,15 @@ module fortwin_wire
     !!   look, text                the name of the look the user has chosen, after `welcome` and
     !!                             whenever it changes. A window may keep its own
     !! Version 0 is the original unversioned exchange. Version 1 has the same messages,
-    !! version 2 has `state`, version 3 has `place`, `again` and `end`, version 4 `drag`, `over` and `drop`.
+    !! version 2 has `state`, version 3 has `place`, `again` and `end`, version 4 `drag`, `over` and `drop`,
+    !! version 5 columns in `frame`.
     implicit none
     private
-    public :: message_t, wire_message, wire_take
+    public :: message_t, wire_message, wire_take, wire_mark, wire_strips, wire_spans
 
-    integer, parameter, public :: WIRE_VERSION = 4
-    integer, parameter, public :: WIRE_STRIP = 32
+    integer, parameter, public :: WIRE_VERSION = 5
+    integer, parameter, public :: WIRE_SQUARE = 32
+    integer, parameter :: LAST_SQUARE = 4095
     integer, parameter, public :: STATE_HAS_KEYS = 1, STATE_IS_SEEN = 2
     integer, parameter, public :: DRAG_TEXT = 1, DRAG_FILES = 2
     character(len=*), parameter, public :: WIRE_SERVICE = "desk"    ! the name of the desktop on FortOS
@@ -63,6 +68,58 @@ module fortwin_wire
     end type message_t
 
 contains
+
+    pure subroutine wire_mark(spans, area)
+        !! Adds an area (x, y from 0, width, height) to the first and last
+        !! changed square of each strip, 0: none.
+        integer, intent(inout) :: spans(:, :)
+        integer, intent(in) :: area(4)
+        integer :: k, first, last
+        if (area(3) < 1 .or. area(4) < 1) return
+        first = area(1) / WIRE_SQUARE + 1
+        last = (area(1) + area(3) - 1) / WIRE_SQUARE + 1
+        do k = area(2) / WIRE_SQUARE + 1, min(size(spans, 2), (area(2) + area(4) - 1) / WIRE_SQUARE + 1)
+            if (spans(1, k) == 0) then
+                spans(:, k) = [first, last]
+            else
+                spans(:, k) = [min(spans(1, k), first), max(spans(2, k), last)]
+            end if
+        end do
+    end subroutine wire_mark
+
+    pure function wire_strips(spans, version) result(text)
+        !! The text of `frame`.
+        integer, intent(in) :: spans(:, :), version
+        character(len=merge(6, 1, version >= 5) * size(spans, 2)) :: text
+        integer :: k
+        do k = 1, size(spans, 2)
+            if (version >= 5) then
+                write (text(6 * k - 5:6 * k), '(2z3.3)') min(spans(:, k), LAST_SQUARE)
+            else
+                text(k:k) = merge("1", "0", spans(1, k) > 0)
+            end if
+        end do
+    end function wire_strips
+
+    pure function wire_spans(text, lines, version) result(spans)
+        !! What `text` says about a frame of so many lines. All of a strip that
+        !! it says nothing sensible about may differ.
+        character(*), intent(in) :: text
+        integer, intent(in) :: lines, version
+        integer :: spans(2, (lines + WIRE_SQUARE - 1) / WIRE_SQUARE)
+        integer :: k, stat, found(2)
+        do k = 1, size(spans, 2)
+            spans(:, k) = [1, LAST_SQUARE]
+            if (version < 5) then
+                if (k <= len(text)) then
+                    if (text(k:k) /= "1") spans(:, k) = 0
+                end if
+            else if (6 * k <= len(text)) then
+                read (text(6 * k - 5:6 * k), '(2z3)', iostat=stat) found
+                if (stat == 0 .and. (all(found == 0) .or. (found(1) >= 1 .and. found(2) >= found(1)))) spans(:, k) = found
+            end if
+        end do
+    end function wire_spans
 
     function wire_message(verb, n, text) result(bytes)
         character(*), intent(in) :: verb
