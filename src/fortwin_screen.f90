@@ -1,6 +1,6 @@
 module fortwin_screen
     !! The whole screen as one window. FortOS supplies screen and input through
-    !! operations 46 to 48. On Linux, FORTWIN=screen selects /dev/fb0 and /dev/input.
+    !! operations 46 and 48. On Linux, FORTWIN=screen selects /dev/fb0 and /dev/input.
     use iso_c_binding
     use iso_fortran_env, only: int8, int16, int32, int64
 #ifdef FORTWIN_FORTOS
@@ -12,8 +12,7 @@ module fortwin_screen
     use fortstd_string, only: string_list_t
     use fortwin_xcb, only: pollfd_t, c_poll, c_read
 #endif
-    use fortwin_events, only: WIN_CURSOR_TEXT, WIN_CURSOR_POINTER, WIN_CURSOR_CROSSHAIR, WIN_CURSOR_MOVE, &
-        WIN_CURSOR_RESIZE_EW, WIN_CURSOR_RESIZE_NS
+    use fortwin_pointer, only: pointer_open, pointer_frame, pointer_move
     use fortwin_wire, only: message_t
     implicit none
     private
@@ -23,7 +22,6 @@ module fortwin_screen
     public :: screen_is_asked, screen_open, screen_close, screen_next, screen_wait, &
         screen_present, screen_cursor
 
-    integer, parameter :: POINTER_WIDTH = 17, POINTER_HEIGHT = 22
 #ifdef FORTWIN_FORTOS
     integer(int64), parameter :: MOUSE_EVENT = 2_int64**48, MILLISECOND = 1000000_int64
     integer, parameter :: EXTENDED_KEYS(71:93) = [102, 103, 104, 0, 105, 0, 106, 0, 107, 108, 109, 110, 111, &
@@ -41,43 +39,11 @@ module fortwin_screen
     integer, save :: ndevices = 0
 #endif
     integer, save :: width = 0, height = 0, stride = 0
-    integer(int32), allocatable, target, save :: frame(:, :)    ! the last one, in the colours of the screen, without pointer
-    integer, allocatable, save :: old(:, :)     ! first and last dot of each line that the screen does not show yet, 0: none
+    integer(int32), pointer, contiguous, save :: points(:, :) => null()  ! FortOS: the screen itself, slow to read
     integer, save :: px = 0, py = 0, shape = 0
-    integer, parameter :: NOWHERE = -1000
-    integer, save :: shown_at(3) = NOWHERE      ! dots left of the pointer on the screen, lines above it, and its shape
     logical, save :: has_pointer = .false.
     type(message_t), allocatable, save :: arrived(:)
 
-    character(len=POINTER_WIDTH), parameter :: ARROW(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
-        "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#", "#.......#", "#........#", &
-        "#.....#####", "#..#..#", "#.# #..#", "##  #..#", "#    #..#", "     #..#", "      #..#", &
-        "      #..#", "       ##", "", "", ""]
-    character(len=POINTER_WIDTH), parameter :: BEAM(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
-        "### ###", "#..#..#", "###.###", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", &
-        "  #.#", "  #.#", "  #.#", "  #.#", "###.###", "#..#..#", "### ###", "", "", "", "", ""]
-    character(len=POINTER_WIDTH), parameter :: HAND(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
-        "    ##", "   #..#", "   #..#", "   #..#", "   #..#", "   #..###", "   #..#..##", " # #..#..#.##", &
-        "#.##..#..#.#.#", "#..#.........#", "#............#", " #...........#", " #...........#", &
-        "  #.........#", "  #.........#", "   #.......#", "   #.......#", "   #########", "", "", "", ""]
-    character(len=POINTER_WIDTH), parameter :: MOVE(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
-        "       ###", "      ##.##", "     ##...##", "     #.....#", "     ###.###", "  ###  #.#  ###", &
-        " ##.#  #.#  #.##", "##..####.####..##", "#...............#", "##..####.####..##", &
-        " ##.#  #.#  #.##", "  ###  #.#  ###", "     ###.###", "     #.....#", "     ##...##", &
-        "      ##.##", "       ###", "", "", "", "", ""]
-    character(len=POINTER_WIDTH), parameter :: CROSS(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
-        "       #.#", "       #.#", "       #.#", "       #.#", "       #.#", "       #.#", "       #.#", &
-        "########.########", ".................", "########.########", "       #.#", "       #.#", &
-        "       #.#", "       #.#", "       #.#", "       #.#", "       #.#", "", "", "", "", ""]
-    character(len=POINTER_WIDTH), parameter :: WIDE(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
-        "  ##    ##", " #.#    #.#", "#..######..#", "#..........#", "#..######..#", " #.#    #.#", &
-        "  ##    ##", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
-    character(len=POINTER_WIDTH), parameter :: TALL(POINTER_HEIGHT) = [character(POINTER_WIDTH) :: &
-        "    ###", "   #...#", "  #.....#", " #...#...#", "  ###.###", "    #.#", "    #.#", "    #.#", &
-        "    #.#", "    #.#", "    #.#", "    #.#", "  ###.###", " #...#...#", "  #.....#", "   #...#", &
-        "    ###", "", "", "", "", ""]
-    ! The dot of each shape that lies on the pointer, right and down of its first one, by WIN_CURSOR_*
-    integer, parameter :: MARK(2, 0:6) = reshape([0, 0, 3, 8, 4, 0, 8, 8, 8, 8, 6, 3, 5, 8], [2, 7])
 
 contains
 
@@ -96,12 +62,15 @@ contains
         integer, intent(out) :: w, h
 #ifdef FORTWIN_FORTOS
         integer(int64) :: dimensions
+        type(c_ptr) :: place
         ok = .false.
         w = 0
         h = 0
-        if (allocated(frame)) return
+        if (associated(points)) return
         dimensions = system_call(46, 2_int64, 1_int64)
         if (dimensions == 0) return
+        place = transfer(system_call(46, 2_int64, 4_int64), place)
+        if (.not. c_associated(place)) return
         w = int(ibits(dimensions, 0, 16))
         h = int(ibits(dimensions, 16, 16))
         stride = 4 * int(ibits(dimensions, 32, 32))
@@ -127,12 +96,13 @@ contains
 #endif
         width = w
         height = h
-        allocate (frame(w, h), source=0_int32)
+#ifdef FORTWIN_FORTOS
+        call c_f_pointer(place, points, [stride / 4, h])
+#else
+        allocate (points(stride / 4, h), source=0_int32)
+#endif
         allocate (arrived(0))
-        allocate (old(2, h))
-        old(1, :) = 1
-        old(2, :) = w
-        shown_at = NOWHERE
+        call pointer_open()
         px = w / 2
         py = h / 2
         has_pointer = .false.
@@ -175,7 +145,8 @@ contains
     subroutine screen_close()
 #ifdef FORTWIN_FORTOS
         integer(int64) :: ignored
-        if (allocated(frame)) ignored = system_call(46, 2_int64, 0_int64)
+        if (associated(points)) ignored = system_call(46, 2_int64, 0_int64)
+        nullify (points)
 #else
         type(status_t) :: ignored
         integer :: k
@@ -184,8 +155,9 @@ contains
             call file_close(devices(k), ignored)
         end do
         ndevices = 0
+        if (associated(points)) deallocate (points)
 #endif
-        if (allocated(frame)) deallocate (frame, arrived, old)
+        if (allocated(arrived)) deallocate (arrived)
     end subroutine screen_close
 
     ! --- input --------------------------------------------------------------------
@@ -382,140 +354,53 @@ contains
         !! Of a frame only these areas are new.
         integer(int8), intent(in), contiguous :: pixels(:, :, :)
         integer, intent(in) :: areas(:, :)
-        integer :: x, y, k, right
-        if (.not. allocated(frame)) return
-        do k = 1, size(areas, 2)
-            right = min(width, size(pixels, 2), areas(1, k) + areas(3, k))
-            !$omp parallel do private(x)
-            do y = areas(2, k) + 1, min(height, size(pixels, 3), areas(2, k) + areas(4, k))
-                do x = areas(1, k) + 1, right
-                    frame(x, y) = ior(ior(ishft(iand(int(pixels(1, x, y), int32), 255), 16), &
-                        ishft(iand(int(pixels(2, x, y), int32), 255), 8)), &
-                        iand(int(pixels(3, x, y), int32), 255))
-                end do
-            end do
-            !$omp end parallel do
-            call touch(areas(1, k), areas(2, k), areas(3, k), areas(4, k))
-        end do
-        call show()
+        if (.not. associated(points)) return
+        call pointer_frame(points(:width, :), pixels, areas)
+#ifndef FORTWIN_FORTOS
+        call send(areas)
+#endif
     end subroutine screen_present
 
     subroutine screen_cursor(kind)
         integer, intent(in) :: kind
-        if (kind == shape .or. kind < 0 .or. kind > ubound(MARK, 2)) return
+        if (kind == shape) return
         shape = kind
-        if (allocated(frame)) call show()
+        if (associated(points)) call show()
     end subroutine screen_cursor
 
     subroutine show()
-        !! Sends what is new, where the pointer was and where it is now among it.
-        !! The pointer is in the frame only meanwhile.
-        integer :: now(3), y, first, left, right, top, bottom
-        integer(int32) :: under(POINTER_WIDTH, POINTER_HEIGHT)
-        now = NOWHERE
-        if (has_pointer) now = [px - MARK(1, shape), py - MARK(2, shape), shape]
-        if (any(now /= shown_at)) then
-            call touch(shown_at(1), shown_at(2), POINTER_WIDTH, POINTER_HEIGHT)
-            call touch(now(1), now(2), POINTER_WIDTH, POINTER_HEIGHT)
-        end if
-        shown_at = now
-        left = max(1, now(1) + 1)
-        right = min(width, now(1) + POINTER_WIDTH)
-        top = max(1, now(2) + 1)
-        bottom = min(height, now(2) + POINTER_HEIGHT)
-        do y = top, bottom
-            under(:right - left + 1, y - top + 1) = frame(left:right, y)
-            call add_pointer(frame(:, y), y - now(2))
-        end do
-        first = 0
-        do y = 1, height
-            ! Whole lines go together
-            if (old(1, y) == 1 .and. old(2, y) == width) then
-                if (first == 0) first = y
+        !! The pointer where it is now.
+        integer :: areas(4, 2)
+        if (.not. has_pointer) return
+        call pointer_move(points(:width, :), px, py, shape, areas)
+#ifndef FORTWIN_FORTOS
+        call send(areas)
+#endif
+    end subroutine show
+#ifndef FORTWIN_FORTOS
+
+    subroutine send(areas)
+        !! Whole lines go together.
+        integer, intent(in) :: areas(:, :)
+        type(status_t) :: ignored
+        integer(int64) :: offset
+        integer :: k, x, y, right, bottom
+        do k = 1, size(areas, 2)
+            x = max(0, areas(1, k))
+            y = max(0, areas(2, k))
+            right = min(width, areas(1, k) + areas(3, k))
+            bottom = min(height, areas(2, k) + areas(4, k))
+            if (x == 0 .and. right == width .and. y < bottom) then
+                offset = int(y, int64) * stride
+                call file_write_from(screen, offset, c_loc(points(1, y + 1)), int(bottom - y, int64) * stride, ignored)
                 cycle
             end if
-            if (first > 0) call send(first, y - 1)
-            first = 0
-            if (old(2, y) > 0) call write_pixels(old(1, y), y, 4_int64 * (old(2, y) - old(1, y) + 1))
-        end do
-        if (first > 0) call send(first, height)
-        do y = top, bottom
-            frame(left:right, y) = under(:right - left + 1, y - top + 1)
-        end do
-        old = 0
-    end subroutine show
-
-    subroutine touch(x, y, w, h)
-        integer, intent(in) :: x, y, w, h
-        integer :: left, right, k
-        left = max(1, x + 1)
-        right = min(width, x + w)
-        if (left > right) return
-        do k = max(1, y + 1), min(height, y + h)
-            if (old(2, k) == 0) then
-                old(:, k) = [left, right]
-            else
-                old(:, k) = [min(left, old(1, k)), max(right, old(2, k))]
-            end if
-        end do
-    end subroutine touch
-
-    subroutine add_pointer(line, row)
-        integer(int32), intent(inout) :: line(:)
-        integer, intent(in) :: row
-        character(len=POINTER_WIDTH) :: dots
-        integer :: k, x, left
-        left = px - MARK(1, shape)
-        select case (shape)
-        case (WIN_CURSOR_TEXT)
-            dots = BEAM(row)
-        case (WIN_CURSOR_POINTER)
-            dots = HAND(row)
-        case (WIN_CURSOR_CROSSHAIR)
-            dots = CROSS(row)
-        case (WIN_CURSOR_MOVE)
-            dots = MOVE(row)
-        case (WIN_CURSOR_RESIZE_EW)
-            dots = WIDE(row)
-        case (WIN_CURSOR_RESIZE_NS)
-            dots = TALL(row)
-        case default
-            dots = ARROW(row)
-        end select
-        do k = 1, POINTER_WIDTH
-            x = left + k
-            if (x < 1 .or. x > size(line)) cycle
-            if (dots(k:k) == "#") line(x) = 0
-            if (dots(k:k) == ".") line(x) = int(z'FFFFFF', int32)
-        end do
-    end subroutine add_pointer
-
-    subroutine send(first, last)
-        integer, intent(in) :: first, last
-        integer :: y
-        if (stride == 4 * width) then
-            call write_pixels(1, first, int(last - first + 1, int64) * stride)
-            return
-        end if
-        do y = first, last
-            call write_pixels(1, y, 4_int64 * width)
+            if (x >= right) cycle
+            do y = y, bottom - 1
+                offset = int(y, int64) * stride + 4 * x
+                call file_write_from(screen, offset, c_loc(points(x + 1, y + 1)), 4_int64 * (right - x), ignored)
+            end do
         end do
     end subroutine send
-
-    subroutine write_pixels(dot, row, bytes)
-        integer, intent(in) :: dot, row
-        integer(int64), intent(in) :: bytes
-        integer(int64) :: offset
-#ifdef FORTWIN_FORTOS
-        integer(int64) :: ignored
-#else
-        type(status_t) :: ignored
 #endif
-        offset = int(row - 1, int64)*stride + 4 * (dot - 1)
-#ifdef FORTWIN_FORTOS
-        ignored = system_call(47, 2_int64, transfer(c_loc(frame(dot, row)), 0_int64), offset, bytes)
-#else
-        call file_write_from(screen, offset, c_loc(frame(dot, row)), bytes, ignored)
-#endif
-    end subroutine write_pixels
 end module fortwin_screen
