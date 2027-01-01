@@ -9,6 +9,18 @@ typedef struct {
     float x, y, wheel_x, wheel_y, pinch;
     char text[64];
 } fw_event_t;
+/* A rectangle of R G B A as the system's B G R A, without transparency. */
+static void copy_area(unsigned char *to,size_t to_row,const unsigned char *from,size_t from_row,
+                      int x,int y,int width,int height) {
+    for(int j=y;j<y+height;++j) {
+        const unsigned char *in=from+j*from_row+4*(size_t)x;unsigned char *out=to+j*to_row+4*(size_t)x;
+        for(int i=0;i<width;++i) {
+            uint32_t v;memcpy(&v,in+4*(size_t)i,4);
+            v=0xff000000u|(v&0xffu)<<16|(v&0xff00u)|(v>>16&0xffu);
+            memcpy(out+4*(size_t)i,&v,4);
+        }
+    }
+}
 #endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -223,14 +235,22 @@ void fw_cursor(void *p,int kind) {
     if(GetCursorPos(&pt) && ScreenToClient(w->window,&pt) && GetClientRect(w->window,&r) && PtInRect(&r,pt))
         SetCursor(win32_cursor(kind));
 }
-void fw_present(void *p,const unsigned char *rgba,int width,int height) {
-    fw_window *w=p;size_t n=(size_t)width*height;
-    if(w->width!=width || w->height!=height) {
-        unsigned char *next=realloc(w->pixels,n*4);if(!next)return;
-        w->pixels=next;w->width=width;w->height=height;
+void fw_present(void *p,const unsigned char *rgba,int width,int height,const int *areas,int count) {
+    fw_window *w=p;const int all[4]={0,0,width,height};
+    if(width<1 || height<1){free(w->pixels);w->pixels=NULL;w->width=w->height=0;return;}
+    if(!w->pixels || w->width!=width || w->height!=height) {
+        unsigned char *next=realloc(w->pixels,(size_t)width*height*4);if(!next)return;
+        w->pixels=next;w->width=width;w->height=height;count=-1;
     }
-    for(size_t i=0;i<n;++i){w->pixels[4*i]=rgba[4*i+2];w->pixels[4*i+1]=rgba[4*i+1];w->pixels[4*i+2]=rgba[4*i];w->pixels[4*i+3]=255;}
-    InvalidateRect(w->window,NULL,FALSE);UpdateWindow(w->window);
+    RECT client;GetClientRect(w->window,&client);
+    if(count<0){areas=all;count=1;}
+    for(int k=0;k<count;++k) {
+        const int *a=areas+4*k;RECT r={a[0],a[1],a[0]+a[2],a[1]+a[3]};
+        copy_area(w->pixels,(size_t)width*4,rgba,(size_t)width*4,a[0],a[1],a[2],a[3]);
+        /* between a resize and the next frame the picture is stretched */
+        InvalidateRect(w->window,client.right==width && client.bottom==height?&r:NULL,FALSE);
+    }
+    UpdateWindow(w->window);
 }
 void fw_clipboard_set(const char *text) {
     wchar_t *s=wide(text);if(!s)return;
@@ -286,11 +306,16 @@ int fw_pop_open_file(char *out,int capacity) {
     free(s);
     return (int)n;
 }
+enum { SURFACES=3, STRIP=32 };
+/* One buffer of the window's picture, and for every strip of STRIP lines
+ * which columns are older in it than in the newest frame. */
+typedef struct { void *memory; int *from,*to; } fw_surface;
 typedef struct fw_window {
     id window, view, delegate, metal;
     char *menu_spec;
     fw_event_t events[2048]; int head,tail;
     int cursor, inside;
+    fw_surface surfaces[SURFACES]; int width,height,shown;
     struct fw_window *next;
 } fw_window;
 static void apply_cursor(int kind) {
@@ -696,10 +721,11 @@ void *fw_open(const char *title,int width,int height) {
     V1(w->window,"registerForDraggedTypes:",M1(get_class("NSArray"),"arrayWithObject:",string("public.file-url")));
     w->next=windows;windows=w;V0(pool,"drain");return w;
 }
+static void surfaces_free(fw_window *w);
 void fw_close(void *p) {
     fw_window *w=p;fw_window **at=&windows;while(*at && *at!=w)at=&(*at)->next;
     if(*at)*at=w->next;V1(w->window,"setDelegate:",NULL);V0(w->window,"close");
-    V0(w->delegate,"release");V0(w->window,"release");free(w->menu_spec);free(w);
+    V0(w->delegate,"release");V0(w->window,"release");surfaces_free(w);free(w->menu_spec);free(w);
 }
 int fw_event(void *p,fw_event_t *e) {
     fw_window *w=p;
@@ -752,36 +778,95 @@ void fw_cursor(void *p,int kind){
     w->cursor=kind;
     if(w->inside)apply_cursor(kind);
 }
-static void release_pixels(void *info,const void *data,size_t size){(void)info;(void)size;free((void*)data);}
-void fw_present(void *p,const unsigned char *rgba,int width,int height) {
-    static void *(*provider_new)(void*,const void*,size_t,void*);
-    static void *(*image_new)(size_t,size_t,size_t,size_t,size_t,void*,unsigned,void*,const double*,signed char,int);
-    static void (*provider_free)(void*);
-    static void (*image_free)(void*);
-    static void *space;
-    static id catx;
-    if(!space){
-        void *(*space_new)(void)=dlsym(RTLD_DEFAULT,"CGColorSpaceCreateDeviceRGB");
-        provider_new=dlsym(RTLD_DEFAULT,"CGDataProviderCreateWithData");
-        image_new=dlsym(RTLD_DEFAULT,"CGImageCreate");
-        provider_free=dlsym(RTLD_DEFAULT,"CGDataProviderRelease");
-        image_free=dlsym(RTLD_DEFAULT,"CGImageRelease");
-        space=space_new();
-        catx=get_class("CATransaction");
+/* The picture lies in memory that the window server reads as it is. While it
+ * reads one surface the next frame goes into another, which first gets all that
+ * changed since it was last written. */
+static int (*surface_lock)(void*,uint32_t,uint32_t*),(*surface_unlock)(void*,uint32_t,uint32_t*);
+static int (*surface_in_use)(void*);
+static unsigned char *(*surface_memory)(void*);
+static size_t (*surface_row)(void*);
+static void *surface_make(int width,int height) {
+    static void *(*create)(id);
+    static void (*set_value)(void*,id,void*);
+    static void *colours;
+    if(!create) {
+        void *(*space_named)(id)=dlsym(RTLD_DEFAULT,"CGColorSpaceCreateWithName");
+        void *(*space_list)(void*)=dlsym(RTLD_DEFAULT,"CGColorSpaceCopyPropertyList");
+        id *srgb=dlsym(RTLD_DEFAULT,"kCGColorSpaceSRGB");
+        surface_lock=dlsym(RTLD_DEFAULT,"IOSurfaceLock");surface_unlock=dlsym(RTLD_DEFAULT,"IOSurfaceUnlock");
+        surface_in_use=dlsym(RTLD_DEFAULT,"IOSurfaceIsInUse");
+        surface_memory=dlsym(RTLD_DEFAULT,"IOSurfaceGetBaseAddress");
+        surface_row=dlsym(RTLD_DEFAULT,"IOSurfaceGetBytesPerRow");
+        set_value=dlsym(RTLD_DEFAULT,"IOSurfaceSetValue");
+        create=dlsym(RTLD_DEFAULT,"IOSurfaceCreate");
+        if(space_named && space_list && srgb)colours=space_list(space_named(*srgb));
     }
-    fw_window *w=p;size_t bytes=(size_t)width*height*4;
-    void *pixels=malloc(bytes);if(!pixels)return;
-    memcpy(pixels,rgba,bytes);
-    void *provider=provider_new(NULL,pixels,bytes,(void*)release_pixels);
-    void *image=image_new(width,height,8,32,(size_t)width*4,space,5,provider,NULL,0,0);
+    if(!create)return NULL;
+    static const char *const names[4]={"IOSurfaceWidth","IOSurfaceHeight","IOSurfaceBytesPerElement","IOSurfacePixelFormat"};
+    const int values[4]={width,height,4,'BGRA'};
+    id list=M0(get_class("NSMutableDictionary"),"dictionary");
+    for(int k=0;k<4;++k)
+        ((void(*)(id,sel_t,id,id))message)(list,S("setObject:forKey:"),
+            ((id(*)(id,sel_t,int))message)(get_class("NSNumber"),S("numberWithInt:"),values[k]),string(names[k]));
+    void *surface=create(list);
+    if(surface && colours)set_value(surface,string("IOSurfaceColorSpace"),colours);
+    return surface;
+}
+static void surfaces_free(fw_window *w) {
+    for(int k=0;k<SURFACES;++k) {
+        if(w->surfaces[k].memory)V0(w->surfaces[k].memory,"release");
+        free(w->surfaces[k].from);
+        memset(&w->surfaces[k],0,sizeof w->surfaces[k]);
+    }
+}
+static void surface_note(fw_surface *s,int strips,const int *a) {
+    for(int k=a[1]/STRIP;k<strips && k*STRIP<a[1]+a[3];++k) {
+        if(a[0]<s->from[k])s->from[k]=a[0];
+        if(a[0]+a[2]>s->to[k])s->to[k]=a[0]+a[2];
+    }
+}
+void fw_present(void *p,const unsigned char *rgba,int width,int height,const int *areas,int count) {
+    fw_window *w=p;int strips=(height+STRIP-1)/STRIP;const int all[4]={0,0,width,height};
     id pool=M0(get_class("NSAutoreleasePool"),"new");
-    id layer=M0(w->view,"layer");
-    if(catx){V0(catx,"begin");B1(catx,"setDisableActions:",1);}
-    V1(layer,"setContents:",image);
+    if(width<1 || height<1) {
+        surfaces_free(w);w->width=w->height=0;
+        V1(M0(w->view,"layer"),"setContents:",NULL);V0(pool,"drain");return;
+    }
+    if(w->width!=width || w->height!=height){surfaces_free(w);w->width=width;w->height=height;w->shown=-1;}
+    for(int k=0;k<SURFACES;++k) {
+        if(!w->surfaces[k].memory)continue;
+        if(count<0)surface_note(&w->surfaces[k],strips,all);
+        for(int n=0;n<count;++n)surface_note(&w->surfaces[k],strips,areas+4*n);
+    }
+    int next=-1;
+    for(int k=0;k<SURFACES && next<0;++k)
+        if(k!=w->shown && w->surfaces[k].memory && !surface_in_use(w->surfaces[k].memory))next=k;
+    for(int k=0;k<SURFACES && next<0;++k)
+        if(!w->surfaces[k].memory) {
+            fw_surface *s=&w->surfaces[k];
+            s->from=malloc(2*sizeof(int)*(size_t)strips);s->to=s->from+strips;
+            if(s->from)s->memory=surface_make(width,height);
+            if(!s->memory){free(s->from);s->from=NULL;V0(pool,"drain");return;}
+            for(int n=0;n<strips;++n){s->from[n]=0;s->to[n]=width;}
+            next=k;
+        }
+    if(next<0)next=(w->shown+1)%SURFACES;
+    fw_surface *s=&w->surfaces[next];
+    surface_lock(s->memory,0,NULL);
+    for(int n=0;n<strips;++n) {
+        if(s->to[n]>s->from[n])
+            copy_area(surface_memory(s->memory),surface_row(s->memory),rgba,(size_t)width*4,s->from[n],n*STRIP,
+                s->to[n]-s->from[n],(n+1)*STRIP<height?STRIP:height-n*STRIP);
+        s->from[n]=width;s->to[n]=0;
+    }
+    surface_unlock(s->memory,0,NULL);
+    id layer=M0(w->view,"layer"),change=get_class("CATransaction");
+    V0(change,"begin");B1(change,"setDisableActions:",1);
+    V1(layer,"setContents:",s->memory);
     ((void(*)(id,sel_t,double))message)(layer,S("setContentsScale:"),D0(w->window,"backingScaleFactor"));
-    if(catx){V0(catx,"commit");V0(catx,"flush");}
+    V0(change,"commit");V0(change,"flush");
+    w->shown=next;
     V0(pool,"drain");
-    image_free(image);provider_free(provider);
 }
 void fw_clipboard_set(const char *text){id paste=M0(get_class("NSPasteboard"),"generalPasteboard");V0(paste,"clearContents");((signed char(*)(id,sel_t,id,id))message)(paste,S("setString:forType:"),string(text),string("public.utf8-plain-text"));}
 int fw_clipboard_get(char *text,int capacity){id value=M1(M0(get_class("NSPasteboard"),"generalPasteboard"),"stringForType:",string("public.utf8-plain-text"));const char *s=value?(const char*)M0(value,"UTF8String"):NULL;if(!s)return 0;size_t n=strlen(s);if(capacity>(int)n)memcpy(text,s,n+1);return (int)n;}

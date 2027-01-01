@@ -122,10 +122,12 @@ module fortwin_native
             type(c_ptr), value :: p
             integer(c_int), value :: kind
         end subroutine
-        subroutine fw_present(p, pixels, w, h) bind(C)
+        subroutine fw_present(p, pixels, w, h, areas, n) bind(C)
+            !! `n` areas of x, y, width and height changed, all for a negative `n`.
             import c_ptr, c_int, c_int8_t
             type(c_ptr), value :: p
-            integer(c_int), value :: w, h
+            integer(c_int), value :: w, h, n
+            integer(c_int), intent(in) :: areas(*)
             integer(c_int8_t), intent(in) :: pixels(*)
         end subroutine
         subroutine fw_clipboard_set(text) bind(C)
@@ -289,10 +291,16 @@ contains
         type(window_t), intent(inout) :: win
         integer(c_int8_t), intent(in) :: pixels(:,:,:)
         integer, intent(in), optional :: areas(:,:) ! what changed
+        !! Without a pixel: a GPU draws the window from now on, and the memory of
+        !! the last picture is given back.
+        integer(c_int) :: w, h
+        w = size(pixels, 2)
+        h = size(pixels, 3)
         if (present(areas)) then
-            if (size(areas, 2) == 0) return
+            if (size(areas, 2) > 0) call fw_present(win%conn, pixels, w, h, areas, size(areas, 2, c_int))
+        else
+            call fw_present(win%conn, pixels, w, h, [integer(c_int) ::], -1_c_int)
         end if
-        call fw_present(win%conn, pixels, int(size(pixels,2),c_int), int(size(pixels,3),c_int))
     end subroutine
     subroutine win_flush(win)
         type(window_t), intent(inout) :: win
