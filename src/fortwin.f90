@@ -31,6 +31,7 @@ module fortwin
         win_maximize, win_set_fullscreen, win_set_cursor, &
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
+        win_lends_frames, win_has_frame, win_frame_place, win_frame_done, &
         win_pop_open_file, win_set_menu, win_clipboard_html, win_metal_layer, win_uri_paths, win_drag
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
@@ -166,6 +167,56 @@ contains
         win%frame_background = .true.
         win%needs_all = .true.
     end subroutine
+
+    logical function win_lends_frames(win) result(answer)
+        !! The program can paint where the desktop shows it, see win_frame_place,
+        !! instead of win_present_pixels.
+        type(window_t), intent(in) :: win
+#ifdef FORTWIN_FORTOS
+        answer = win%desk > 0
+#else
+        associate (unused => win); end associate
+        answer = .false.
+#endif
+    end function win_lends_frames
+
+    logical function win_has_frame(win, width, height) result(answer)
+        !! There is a last frame, and the next one only paints what changes.
+        type(window_t), intent(in) :: win
+        integer, intent(in) :: width, height
+#ifdef FORTWIN_FORTOS
+        answer = .not. win%needs_all .and. desk_has_frame(win%desk, width, height)
+#else
+        associate (a => win, b => width, c => height); end associate
+        answer = .false.
+#endif
+    end function win_has_frame
+
+    subroutine win_frame_place(win, width, height, areas, place)
+        !! Memory of the next frame, R, G, B, A by lines, in which the program
+        !! paints these areas (x, y, width, height) and then calls
+        !! win_frame_done. It may hold anything there. Null: nothing changed or
+        !! nobody sees the window.
+        type(window_t), intent(inout) :: win
+        integer, intent(in) :: width, height, areas(:, :)
+        type(c_ptr), intent(out) :: place
+        place = c_null_ptr
+#ifdef FORTWIN_FORTOS
+        win%needs_all = .false.
+        call desk_frame_place(win%desk, width, height, areas, place)
+#else
+        associate (a => win, b => width, c => height, d => areas); end associate
+#endif
+    end subroutine win_frame_place
+
+    subroutine win_frame_done(win)
+        type(window_t), intent(in) :: win
+#ifdef FORTWIN_FORTOS
+        call desk_frame_done(win%desk)
+#else
+        associate (unused => win); end associate
+#endif
+    end subroutine win_frame_done
 
     subroutine restore_background(win)
         !! The background colour again in place of a frame.
