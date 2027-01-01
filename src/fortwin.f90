@@ -71,7 +71,7 @@ module fortwin
             a_net_state = 0, a_max_h = 0, a_max_v = 0, a_timestamp = 0, a_fullscreen = 0
         ! drag and drop (XDND): its messages, selection, type and action
         integer(c_int32_t) :: a_dnd_aware = 0, a_dnd_enter = 0, a_dnd_position = 0, a_dnd_status = 0, &
-            a_dnd_drop = 0, a_dnd_finished = 0, a_dnd_selection = 0, a_uri_list = 0, a_dnd_copy = 0
+            a_pid = 0, a_dnd_drop = 0, a_dnd_finished = 0, a_dnd_selection = 0, a_uri_list = 0, a_dnd_copy = 0
         type(selection_t) :: clipboard, primary
         ! keyboard
         integer :: min_keycode = 8, max_keycode = 255, per_keycode = 0
@@ -250,39 +250,16 @@ contains
             0_c_int16_t, 1_c_int16_t, visual, int(z'00000801', c_int32_t), values)
         win%width = max(1, width)
         win%height = max(1, height)
-        win%a_protocols = atom(win, "WM_PROTOCOLS")
-        win%a_delete = atom(win, "WM_DELETE_WINDOW")
-        win%a_clipboard = atom(win, "CLIPBOARD")
-        win%a_targets = atom(win, "TARGETS")
-        win%a_utf8 = atom(win, "UTF8_STRING")
-        win%a_html = atom(win, "text/html")
-        win%a_text = atom(win, "TEXT")
-        win%a_incr = atom(win, "INCR")
-        win%a_property = atom(win, "FORTWIN_SELECTION")
-        win%a_net_name = atom(win, "_NET_WM_NAME")
-        win%a_net_state = atom(win, "_NET_WM_STATE")
-        win%a_max_h = atom(win, "_NET_WM_STATE_MAXIMIZED_HORZ")
-        win%a_max_v = atom(win, "_NET_WM_STATE_MAXIMIZED_VERT")
-        win%a_fullscreen = atom(win, "_NET_WM_STATE_FULLSCREEN")
-        win%a_timestamp = atom(win, "TIMESTAMP")
+        call intern_atoms(win)
         atoms(1) = win%a_delete
         ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_protocols, 4_c_int32_t, &
             32_c_int8_t, 1_c_int32_t, c_loc(atoms))
         ! files dropped on the window come as XDND, version 5
-        win%a_dnd_aware = atom(win, "XdndAware")
-        win%a_dnd_enter = atom(win, "XdndEnter")
-        win%a_dnd_position = atom(win, "XdndPosition")
-        win%a_dnd_status = atom(win, "XdndStatus")
-        win%a_dnd_drop = atom(win, "XdndDrop")
-        win%a_dnd_finished = atom(win, "XdndFinished")
-        win%a_dnd_selection = atom(win, "XdndSelection")
-        win%a_uri_list = atom(win, "text/uri-list")
-        win%a_dnd_copy = atom(win, "XdndActionCopy")
         atoms(1) = 5
         ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_dnd_aware, 4_c_int32_t, &
             32_c_int8_t, 1_c_int32_t, c_loc(atoms))
         pid(1) = getpid_c()
-        ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, atom(win, "_NET_WM_PID"), &
+        ck = xcb_change_property(win%conn, 0_c_int8_t, win%id, win%a_pid, &
             6_c_int32_t, 32_c_int8_t, 1_c_int32_t, c_loc(pid))
         if (present(class)) then
             ! WM_CLASS: instance and class, each NUL-terminated.
@@ -1725,19 +1702,68 @@ contains
 
     ! --- helpers ------------------------------------------------------------------------
 
-    integer(c_int32_t) function atom(win, name)
+    subroutine intern_atoms(win)
+        !! The numbers of the names a window uses. All questions go out before the
+        !! first answer is awaited, so they cost one way to the server, not one each.
         type(window_t), intent(inout) :: win
-        character(*), intent(in) :: name
+        character(len=28), parameter :: names(25) = [character(len=28) :: &
+            "WM_PROTOCOLS", "WM_DELETE_WINDOW", "CLIPBOARD", &
+            "TARGETS", "UTF8_STRING", "text/html", &
+            "TEXT", "INCR", "FORTWIN_SELECTION", &
+            "_NET_WM_NAME", "_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_HORZ", &
+            "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_FULLSCREEN", "TIMESTAMP", &
+            "XdndAware", "XdndEnter", "XdndPosition", &
+            "XdndStatus", "XdndDrop", "XdndFinished", &
+            "XdndSelection", "text/uri-list", "XdndActionCopy", &
+            "_NET_WM_PID"]
+        type(xcb_cookie_t) :: asked(size(names))
+        integer(c_int32_t) :: a(size(names))
+        integer :: k
+        do k = 1, size(names)
+            asked(k) = xcb_intern_atom(win%conn, 0_c_int8_t, int(len_trim(names(k)), c_int16_t), names(k))
+        end do
+        do k = 1, size(names)
+            a(k) = atom_of(win, asked(k))
+        end do
+        win%a_protocols = a(1)
+        win%a_delete = a(2)
+        win%a_clipboard = a(3)
+        win%a_targets = a(4)
+        win%a_utf8 = a(5)
+        win%a_html = a(6)
+        win%a_text = a(7)
+        win%a_incr = a(8)
+        win%a_property = a(9)
+        win%a_net_name = a(10)
+        win%a_net_state = a(11)
+        win%a_max_h = a(12)
+        win%a_max_v = a(13)
+        win%a_fullscreen = a(14)
+        win%a_timestamp = a(15)
+        win%a_dnd_aware = a(16)
+        win%a_dnd_enter = a(17)
+        win%a_dnd_position = a(18)
+        win%a_dnd_status = a(19)
+        win%a_dnd_drop = a(20)
+        win%a_dnd_finished = a(21)
+        win%a_dnd_selection = a(22)
+        win%a_uri_list = a(23)
+        win%a_dnd_copy = a(24)
+        win%a_pid = a(25)
+    end subroutine intern_atoms
+
+    integer(c_int32_t) function atom_of(win, asked) result(atom)
+        type(window_t), intent(inout) :: win
+        type(xcb_cookie_t), intent(in) :: asked
         type(c_ptr) :: r
         integer(c_int8_t), pointer :: b(:)
         atom = 0
-        r = xcb_intern_atom_reply(win%conn, xcb_intern_atom(win%conn, 0_c_int8_t, &
-            int(len(name), c_int16_t), name), c_null_ptr)
+        r = xcb_intern_atom_reply(win%conn, asked, c_null_ptr)
         if (.not. c_associated(r)) return
         call c_f_pointer(r, b, [12])
         atom = transfer(b(9:12), atom)
         call c_free(r)
-    end function atom
+    end function atom_of
 
     pure integer function u16(b, off)
         integer(c_int8_t), intent(in) :: b(:)
