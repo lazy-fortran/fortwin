@@ -12,7 +12,7 @@ module fortwin_screen
     use fortstd_string, only: string_list_t
     use fortwin_xcb, only: pollfd_t, c_poll, c_read
 #endif
-    use fortwin_pointer, only: pointer_open, pointer_frame, pointer_move
+    use fortwin_pointer, only: pointer_open, pointer_frame, pointer_strip, pointer_move
     use fortwin_wire, only: message_t
     implicit none
     private
@@ -20,7 +20,7 @@ module fortwin_screen
     public :: screen_is_german
 #endif
     public :: screen_is_asked, screen_open, screen_close, screen_next, screen_wait, &
-        screen_present, screen_cursor
+        screen_present, screen_strip, screen_cursor
 
 #ifdef FORTWIN_FORTOS
     integer(int64), parameter :: MOUSE_EVENT = 2_int64**48, MILLISECOND = 1000000_int64
@@ -360,6 +360,13 @@ contains
         call send(areas)
 #endif
     end subroutine screen_present
+
+    subroutine screen_strip(pixels, above, areas)
+        !! The same with the lines of a frame that come after `above` others.
+        integer(int8), intent(in), contiguous :: pixels(:, :, :)
+        integer, intent(in) :: above, areas(:, :)
+        if (associated(points)) call pointer_strip(points(:width, :), pixels, above, areas)
+    end subroutine screen_strip
 
     subroutine screen_cursor(kind)
         integer, intent(in) :: kind

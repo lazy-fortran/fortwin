@@ -32,6 +32,7 @@ module fortwin
         win_clipboard_set, win_clipboard_get, win_primary_set, win_primary_get, win_flush, &
         win_mods_down, win_time, win_send_key, win_native_handle, win_present_pixels, &
         win_lends_frames, win_has_frame, win_frame_place, win_frame_done, &
+        win_takes_strips, win_show_strip, &
         win_pop_open_file, win_set_menu, win_clipboard_html, win_metal_layer, win_uri_paths, win_drag
     public :: WIN_EV_NONE, WIN_EV_CLOSE, WIN_EV_RESIZE, WIN_EV_EXPOSE, WIN_EV_MOTION, &
         WIN_EV_BUTTON_DOWN, WIN_EV_BUTTON_UP, WIN_EV_WHEEL, WIN_EV_KEY_DOWN, WIN_EV_KEY_UP, &
@@ -185,7 +186,8 @@ contains
         type(window_t), intent(in) :: win
         integer, intent(in) :: width, height
 #ifdef FORTWIN_FORTOS
-        answer = .not. win%needs_all .and. desk_has_frame(win%desk, width, height)
+        answer = .not. win%needs_all
+        if (answer .and. win%desk > 0) answer = desk_has_frame(win%desk, width, height)
 #else
         associate (a => win, b => width, c => height); end associate
         answer = .false.
@@ -217,6 +219,32 @@ contains
         associate (unused => win); end associate
 #endif
     end subroutine win_frame_done
+
+    logical function win_takes_strips(win) result(answer)
+        !! The program can show what changes strip by strip, see win_show_strip,
+        !! instead of win_present_pixels.
+        type(window_t), intent(in) :: win
+#ifdef FORTWIN_FORTOS
+        answer = win%on_screen
+#else
+        associate (unused => win); end associate
+        answer = .false.
+#endif
+    end function win_takes_strips
+
+    subroutine win_show_strip(win, pixels, above, areas)
+        !! The lines of a frame that come after `above` others, of which only
+        !! these areas of the whole frame are shown.
+        type(window_t), intent(inout) :: win
+        integer(int8), intent(in), contiguous :: pixels(:, :, :)
+        integer, intent(in) :: above, areas(:, :)
+#ifdef FORTWIN_FORTOS
+        win%needs_all = .false.
+        call screen_strip(pixels, above, areas)
+#else
+        associate (a => win, b => pixels, c => above, d => areas); end associate
+#endif
+    end subroutine win_show_strip
 
     subroutine restore_background(win)
         !! The background colour again in place of a frame.
