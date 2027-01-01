@@ -145,6 +145,7 @@ module fortwin_xkb
         type(c_ptr) :: ctx = c_null_ptr, keymap = c_null_ptr, state = c_null_ptr, &
             table = c_null_ptr, compose = c_null_ptr
         type(c_ptr) :: us = c_null_ptr ! US keymap: the Latin letter of a key for shortcuts
+        logical :: asked_us = .false., asked_compose = .false. ! both are read at the first key that needs them
         integer(c_int32_t) :: device = -1
         integer :: event_base = -1 ! XKB events: event_base, then their kind in byte 2
     end type xkb_t
@@ -231,8 +232,6 @@ contains
         if (.not. xkb_load_base()) return
         k%ctx = xkb_context_new(0_c_int)
         if (.not. c_associated(k%ctx)) return
-        call compose_open(k)
-        call us_open(k)
         k%keymap = xkb_keymap_new_from_names(k%ctx, xkb_rule_names_t(), 0_c_int)
         if (c_associated(k%keymap)) k%state = xkb_state_new(k%keymap)
         ok = c_associated(k%state)
@@ -260,8 +259,6 @@ contains
         if (xcb_flush(conn) > 0) continue
         k%ctx = xkb_context_new(0_c_int)
         if (.not. c_associated(k%ctx)) return
-        call compose_open(k)
-        call us_open(k)
         ok = xkb_reload(k, conn)
     end function xkb_open
 
@@ -288,6 +285,8 @@ contains
         character(len=256) :: locale
         integer :: n, j
         character(len=8), parameter :: names(3) = [character(len=8) :: "LC_ALL", "LC_CTYPE", "LANG"]
+        if (k%asked_compose) return
+        k%asked_compose = .true.
         locale = ""
         do j = 1, size(names)
             call get_environment_variable(trim(names(j)), locale, n)
@@ -305,6 +304,8 @@ contains
         type(xkb_t), intent(inout) :: k
         type(xkb_rule_names_t) :: names
         character(kind=c_char, len=3), target, save :: us = "us" // c_null_char
+        if (k%asked_us) return
+        k%asked_us = .true.
         if (.not. associated(xkb_keymap_new_from_names)) return
         names%layout = c_loc(us)
         k%us = xkb_keymap_new_from_names(k%ctx, names, 0_c_int)
@@ -357,7 +358,7 @@ contains
         !! current layout, or, where that is no ASCII character (Cyrillic,
         !! Greek), the first ASCII one of another layout, as GTK does, else the
         !! US letter of the key.
-        type(xkb_t), intent(in) :: k
+        type(xkb_t), intent(inout) :: k
         integer, intent(in) :: code
         integer :: layout, n
         layout = int(xkb_state_key_get_layout(k%state, int(code, c_int32_t)))
@@ -370,6 +371,7 @@ contains
                 return
             end if
         end do
+        call us_open(k)
         if (.not. c_associated(k%us)) return
         if (level1(0, k%us) > 32 .and. level1(0, k%us) < 127) ucs = level1(0, k%us)
     contains
@@ -393,6 +395,7 @@ contains
         type(xkb_t), intent(inout) :: k
         integer, intent(in) :: sym
         status = XKB_COMPOSE_NOTHING
+        call compose_open(k)
         if (.not. c_associated(k%compose)) return
         if (xkb_compose_state_feed(k%compose, int(sym, c_int32_t)) == XKB_COMPOSE_FEED_IGNORED) then
             status = -1
