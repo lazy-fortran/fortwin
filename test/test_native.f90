@@ -40,7 +40,7 @@ program test_native
     if (.not. got .or. .not. moved .or. .not. clicked) stop 2
     print '(a)', 'FortWin screen, pointer, click and key OK'
 #else
-    use iso_c_binding, only: c_int8_t, c_associated
+    use iso_c_binding, only: c_int8_t, c_int, c_ptr, c_associated
     use fortwin
 #if defined(_WIN32) || defined(__APPLE__)
     implicit none
@@ -50,6 +50,13 @@ program test_native
     character(:), allocatable :: previous
     integer :: n
     logical :: ready
+    interface
+        integer(c_int) function test_shown(window, x, y) bind(C)
+            import :: c_ptr, c_int
+            type(c_ptr), value :: window
+            integer(c_int), value :: x, y
+        end function test_shown
+    end interface
     if (.not. win_open(w, "Fortwin native test", 320, 240, visible=.false.)) &
         error stop "native window opens"
     if (w%width <= 0 .or. w%height <= 0 .or. w%scale <= 0) error stop "native size"
@@ -59,6 +66,7 @@ program test_native
     pixels(1,:,:) = 127
     pixels(4,:,:) = -1
     call win_present_pixels(w, pixels)
+    call check_areas()
     previous = win_clipboard_get(w)
     call win_clipboard_set(w, "Photo äöü - 測試")
     if (win_clipboard_get(w) /= "Photo äöü - 測試") error stop "Unicode clipboard"
@@ -94,6 +102,51 @@ program test_native
     call win_close(w)
     if (c_associated(win_native_handle(w))) error stop "closed parent handle"
     print '(a)', "Native window, bitmap, Unicode clipboard resize and key delivery passed"
+
+contains
+
+    subroutine check_areas()
+        !! Only the named areas are copied, and every picture is whole all the
+        !! same, whichever buffer it is in.
+        integer :: areas(4, 2), frame, k, x, y, wrong
+#ifdef _WIN32
+        call win_set_visible(w, .true.) ! a hidden window has no pixels to read
+        do k = 1, 50
+            if (.not. win_next_event(w, e)) call win_wait(w, 0.01)
+        end do
+#endif
+        do frame = 1, 9
+            areas(:, 1) = [13 * frame, 17 * frame, 40, 70]
+            areas(:, 2) = [w%width - 20 * frame, 3, 20 * frame, 31 + frame]
+            do k = 1, 2
+                associate (a => areas(:, k))
+                    pixels(1, a(1) + 1:a(1) + a(3), a(2) + 1:a(2) + a(4)) = int(10 * frame + k, c_int8_t)
+                    pixels(2, a(1) + 1:a(1) + a(3), a(2) + 1:a(2) + a(4)) = int(100 - frame, c_int8_t)
+                    pixels(3, a(1) + 1:a(1) + a(3), a(2) + 1:a(2) + a(4)) = int(-k, c_int8_t)
+                end associate
+            end do
+            call win_present_pixels(w, pixels, areas)
+            wrong = 0
+            do y = 0, w%height - 1, 5
+                do x = 0, w%width - 1, 7
+                    if (test_shown(win_native_handle(w), int(x, c_int), int(y, c_int)) /= colour(x, y)) &
+                        wrong = wrong + 1
+                end do
+            end do
+            if (wrong > 0) then
+                print '(a,i0,a,i0)', "picture ", frame, ", wrong pixels: ", wrong
+                error stop "a picture of which only areas were copied"
+            end if
+        end do
+        call win_present_pixels(w, pixels, areas(:, :0))
+    end subroutine check_areas
+
+    integer function colour(x, y)
+        integer, intent(in) :: x, y
+        integer :: c(3)
+        c = iand(int(pixels(1:3, x + 1, y + 1)), 255)
+        colour = 65536 * c(1) + 256 * c(2) + c(3)
+    end function colour
 #else
     implicit none
     print '(a)', "Native host test applies to Windows and macOS"
